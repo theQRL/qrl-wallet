@@ -30,6 +30,23 @@ function tokenCreationHashableBytes(tx) {
   return toUint8Vector(bytes)
 }
 
+function signTokenCreation(tx, otsKey) {
+  const unsignedTx = tx.extended_transaction_unsigned.tx
+  XMSS_OBJECT.setIndex(otsKey)
+  const shaSum = QRLLIB.sha2_256(tokenCreationHashableBytes(tx))
+  unsignedTx.signature = binaryToBytes(XMSS_OBJECT.sign(shaSum))
+
+  const txnHashConcat = concatenateTypedArrays(
+    Uint8Array,
+    binaryToBytes(shaSum),
+    unsignedTx.signature,
+    hexToBytes(XMSS_OBJECT.getPK())
+  )
+  const txnHash = QRLLIB.bin2hstr(QRLLIB.sha2_256(toUint8Vector(txnHashConcat)))
+  unsignedTx.transaction_hash = hexToBytes(txnHash)
+  return txnHash
+}
+
 async function confirmTokenCreation() {
   const operation = beginOtsSigningOperation('tokenCreationConfirmation', 'tokenCreationConfirmationResponse')
   if (!operation) {
@@ -58,30 +75,21 @@ async function confirmTokenCreation() {
     return
   }
 
-  // Set OTS Key Index in XMSS object
-  XMSS_OBJECT.setIndex(otsKey)
-
-  const shaSum = QRLLIB.sha2_256(tokenCreationHashableBytes(tx))
-
-  // Sign the sha sum
-  tx.extended_transaction_unsigned.tx.signature = binaryToBytes(XMSS_OBJECT.sign(shaSum))
-
-  // Calculate transaction hash
-  const txnHashConcat = concatenateTypedArrays(
-    Uint8Array,
-    binaryToBytes(shaSum),
-    tx.extended_transaction_unsigned.tx.signature,
-    hexToBytes(XMSS_OBJECT.getPK()) // eslint-disable-line
-  )
-
-  const txnHashableBytes = toUint8Vector(txnHashConcat)
-
-  const txnHash = QRLLIB.bin2hstr(QRLLIB.sha2_256(txnHashableBytes))
-  tx.extended_transaction_unsigned.tx.transaction_hash = hexToBytes(txnHash)
+  let txnHash
+  try {
+    txnHash = signTokenCreation(tx, otsKey)
+    tx.network = selectedNetwork()
+  } catch (error) {
+    tokenCreationInFlight = false
+    $('#relaying').hide()
+    $('#tokenCreationConfirmation').hide()
+    Session.set('transactionFailed', 'Token creation could not be completed before relay. The selected OTS key remains reserved; check your OTS record before trying again.')
+    $('#transactionFailed').show()
+    advanceSeedOtsAfterRelayFailure('tokenCreationConfirmation')
+    return
+  }
 
   console.log('Txn Hash: ', txnHash)
-
-  tx.network = selectedNetwork()
 
   wrapMeteorCall('confirmTokenCreation', tx, (err, res) => {
     tokenCreationInFlight = false
