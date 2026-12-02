@@ -267,13 +267,13 @@
                       <div class="space-y-2">
                         <div class="flex items-center gap-2">
                           <input type="radio" name="vote_action" id="vote_pass" {{ isChecked 0 }}>
-                          <label>Vote to APPROVE this transaction</label>
+                          <label for="vote_pass">Vote to APPROVE this transaction</label>
                         </div>
                       </div>
                       <div class="space-y-2">
                         <div class="flex items-center gap-2">
                           <input type="radio" name="vote_action" id="vote_reject" {{ isChecked 1 }}>
-                          <label>Vote to REJECT this transaction</label>
+                          <label for="vote_reject">Withdraw my previous approval</label>
                         </div>
                       </div>
                     </div>
@@ -298,7 +298,7 @@
                     {{#if isLedgerWallet}}
                     <p>The <strong>OTS (One Time Signature)</strong> Key Index in the field above is based on data provided by your Ledger Device. You should <b>never</b> re-use the same OTS Key for more than 1 transaction. As you are using a Ledger Device, you can rest assured your Device will keep track of all used signatures for you. As a result, you cannot change the OTS Key that will be used to sign this transaction as the Ledger Device will automatically use the next one in line.</p>
                     {{else}}
-                    <p>The <strong>OTS (One Time Signature)</strong> Key Index in the field above is estimated based on data provided by the QRL node you're connected to. You should <b>never</b> re-use the same OTS Key for more than 1 transaction. If you are unsure, it is safest to write down all used OTS Key Indexes, and store them in a safe place.</p>
+                    <p>The <strong>OTS (One Time Signature)</strong> Key Index above is the wallet's best guess, based on data from the connected QRL node and keys recorded locally as signed. It may miss keys signed elsewhere, and local records can be lost if wallet data is cleared. <b>Never</b> re-use an OTS Key. Keep a separate written record of every OTS Key Index you use, and check it before signing.</p>
                     {{/if}}
                   </div>
                 </div>
@@ -362,7 +362,7 @@
                 <label>Approval</label>
                 <div class="alert visible">
                   {{#if transactionConfirmationUnvote}}
-                  Vote to REJECT this transaction
+                  Withdraw your previous approval
                   {{else}}
                   Vote to APPROVE this transaction
                   {{/if}}
@@ -418,7 +418,7 @@
               <img class="transactionTypeImage" src="/img/icons/send.svg" />
               <div class="">
                 <div class="text-lg font-semibold">
-                  Sent
+                  Vote relayed
                 </div>
                 MultiSig Vote Transaction
               </div>
@@ -429,7 +429,7 @@
                 <label>Approval</label>
                 <div class="alert visible">
                     {{#if transactionConfirmationUnvote}}
-                    Vote to REJECT this transaction
+                    Withdraw your previous approval
                     {{else}}
                     Vote to APPROVE this transaction
                     {{/if}}
@@ -498,6 +498,13 @@
   <div id="transactionGenFailed" class="rounded-xl border border-base-300 bg-base-100 p-4 pageSegment" style="display: none;">
     <h4>Transaction Generation Failed</h4>
     <p style="word-wrap: break-word; word-break: break-all;">Error: {{transactionGenerationError}}</p>
+    <button type="button" class="btn btn-primary retryMultiSigVote">Edit and try again</button>
+  </div>
+  <div id="transactionFailed" class="rounded-xl border border-base-300 bg-base-100 p-4 pageSegment" role="alert" style="display: none;">
+    <h4>Vote Transaction Failed</h4>
+    <p style="word-wrap: break-word; word-break: break-all;">{{transactionFailed}}</p>
+    <p>Select Transaction to refresh the available proposals before trying again.</p>
+    <button type="button" class="btn btn-primary retryMultiSigVote">Edit and try again</button>
   </div>
   <dialog class="modal" id="chooseVoteAddress">
   <div class="modal-box wallet-modal-box">

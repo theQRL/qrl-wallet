@@ -92,7 +92,7 @@
         <div class="">
           <div class="alert alert-warning gap-3"> <div class="">
               <div class="text-lg font-semibold">
-                You have attempted to create a transaction using an OTS Key Index that has previously been used on the QRL Network.
+                This OTS Key Index has already been signed with or marked as used.
                 <br /><br />
                 Please recreate your transaction using a unique OTS Key Index.
               </div>
@@ -103,6 +103,17 @@
         <div class="modal-action">
           <button type="button" class="btn btn-success">Okay</button>
         </div>
+    </div>
+    <form method="dialog" class="modal-backdrop"><button>close</button></form>
+  </dialog>
+
+  <dialog class="modal" id="otsReservationUnavailable">
+    <div class="modal-box wallet-modal-box">
+      <div class="text-lg font-semibold">OTS Key Check Unavailable</div>
+      <p>The wallet could not safely reserve this OTS Key Index across open windows. No transaction was signed. Check that local wallet storage is available and try again.</p>
+      <div class="modal-action">
+        <form method="dialog"><button class="btn btn-success">Okay</button></form>
+      </div>
     </div>
     <form method="dialog" class="modal-backdrop"><button>close</button></form>
   </dialog>

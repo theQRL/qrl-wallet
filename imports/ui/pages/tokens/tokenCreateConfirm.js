@@ -6,19 +6,28 @@ import helpers from '@theqrl/explorer-helpers'
 import qrlNft from '@theqrl/nft-providers'
 import _ from 'underscore'
 
-function confirmTokenCreation() {
-  const tx = Session.get('tokenCreationConfirmationResponse')
+async function confirmTokenCreation() {
+  const operation = beginOtsSigningOperation('tokenCreationConfirmation', 'tokenCreationConfirmationResponse')
+  if (!operation) {
+    $('#relaying').hide()
+    return
+  }
+  const { transaction: tx, otsKey } = operation
 
   // Re-check reuse at the point of signing, not only at generate time: the
   // user may have sat on this screen while that index was consumed
   // elsewhere. Once the key signs, reuse discloses it.
-  if (otsKeyReuseBlocksSigning(parseInt(Session.get('tokenCreationConfirmation').otsKey, 10))) {
+  if (await otsKeyReuseBlocksSigning(otsKey)) {
+    $('#relaying').hide()
+    return
+  }
+  if (!otsSigningOperationStillCurrent(operation)) {
     $('#relaying').hide()
     return
   }
 
   // Set OTS Key Index in XMSS object
-  XMSS_OBJECT.setIndex(parseInt(Session.get('tokenCreationConfirmation').otsKey, 10))
+  XMSS_OBJECT.setIndex(otsKey)
 
   // Concatenate Uint8Arrays
   let tmptxnhash = concatenateTypedArrays(

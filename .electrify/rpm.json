@@ -1,7 +1,7 @@
 {
   "icon": "assets/qrl.png",
   "options": {
-    "version": "1.9.3",
+    "version": "1.9.4",
     "icon": "assets/qrl.png",
     "name":  "QRLWallet",
     "productName": "QRLWallet",

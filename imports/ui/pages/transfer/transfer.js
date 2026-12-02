@@ -250,15 +250,25 @@ function generateTransaction() {
   })
 }
 
-function confirmTransaction() {
-  const tx = Session.get('transactionConfirmationResponse')
+async function confirmTransaction() {
+  const operation = beginOtsSigningOperation('transactionConfirmation', 'transactionConfirmationResponse')
+  if (!operation) {
+    enableSendButton()
+    return
+  }
+  const { transaction: tx, otsKey } = operation
   tx.message_data = transferSupportsMessage()
     ? Session.get('transactionConfirmationMessage')
     : null
   // Re-check reuse at the point of signing, not only at generate time: the user
   // may have sat on this confirmation screen while that index was consumed
   // elsewhere. Once the key signs, reuse discloses it.
-  if (otsKeyReuseBlocksSigning(parseInt(Session.get('transactionConfirmation').otsKey, 10))) {
+  if (await otsKeyReuseBlocksSigning(otsKey)) {
+    $('#relaying').hide()
+    enableSendButton()
+    return
+  }
+  if (!otsSigningOperationStillCurrent(operation)) {
     $('#relaying').hide()
     enableSendButton()
     return
@@ -266,9 +276,7 @@ function confirmTransaction() {
 
   // Set OTS Key Index for seed wallets
   if (getXMSSDetails().walletType === 'seed') {
-    XMSS_OBJECT.setIndex(
-      parseInt(Session.get('transactionConfirmation').otsKey, 10)
-    )
+    XMSS_OBJECT.setIndex(otsKey)
   }
 
   // Concatenate Uint8Arrays
@@ -674,29 +682,41 @@ function sendTokensTxnCreate(tokenHash, decimals) {
   })
 }
 
-function confirmTokenTransfer() {
+async function confirmTokenTransfer() {
   // No Token Support for Ledger Nano
   if (getXMSSDetails().walletType === 'ledger') {
+    $('#relayingTokenXfer').hide()
     ledgerHasNoTokenSupport()
     return
   }
 
-  const tx = Session.get('tokenTransferConfirmationResponse')
+  const operation = beginOtsSigningOperation('tokenTransferConfirmation', 'tokenTransferConfirmationResponse')
+  if (!operation) {
+    $('#relayingTokenXfer').hide()
+    enableSendButton()
+    return
+  }
+  const { transaction: tx, otsKey } = operation
 
   // Re-check reuse at the point of signing, not only at generate time: the user
   // may have sat on this confirmation screen while that index was consumed
   // elsewhere. Once the key signs, reuse discloses it.
-  if (otsKeyReuseBlocksSigning(parseInt(Session.get('tokenTransferConfirmation').otsKey, 10))) {
+  if (await otsKeyReuseBlocksSigning(otsKey)) {
     $('#relaying').hide()
+    $('#relayingTokenXfer').hide()
+    enableSendButton()
+    return
+  }
+  if (!otsSigningOperationStillCurrent(operation)) {
+    $('#relaying').hide()
+    $('#relayingTokenXfer').hide()
     enableSendButton()
     return
   }
 
   // Set OTS Key Index for seed wallets
   if (getXMSSDetails().walletType === 'seed') {
-    XMSS_OBJECT.setIndex(
-      parseInt(Session.get('tokenTransferConfirmation').otsKey, 10)
-    )
+    XMSS_OBJECT.setIndex(otsKey)
   }
 
   // Concatenate Uint8Arrays
@@ -818,14 +838,14 @@ function checkResult(thisTxId, failureCount) {
       Session.set('transactionConfirmed', 'true')
       $('.loading').hide()
       $('#loadingHeader').hide()
-      refreshTransferPage(function () {
+      refreshTransferPage(function (refreshError) {
+        if (refreshError) return
         // Show warning is otsKeysRemaining is low
         if (Session.get('otsKeysRemaining') < 50) {
           // Shown low OTS Key warning modal
           window.walletUi.showModal('#lowOtsKeyWarning')
         }
       })
-      loadAddressTransactions(getXMSSDetails().address, 1)
       updateBalanceField()
     } else if (Session.get('txhash').error != null) {
       // We attempt to find the transaction 5 times below absolutely failing.
@@ -1040,14 +1060,14 @@ Template.appTransfer.onRendered(() => {
   window.walletUi.initTabs('#sendReceiveTabs [data-tab]')
 
   // Load transactions
-  refreshTransferPage(function () {
+  refreshTransferPage(function (refreshError) {
+    if (refreshError) return
     // Show warning is otsKeysRemaining is low
     if (Session.get('otsKeysRemaining') < 50) {
       // Shown low OTS Key warning modal
       window.walletUi.showModal('#lowOtsKeyWarning')
     }
   })
-  loadAddressTransactions(getXMSSDetails().address, 1)
   updateBalanceField()
   if (!transferSupportsMessage()) {
     $('#message').val('')

@@ -302,7 +302,7 @@
                     {{#if isLedgerWallet}}
                     <p>The <strong>OTS (One Time Signature)</strong> Key Index in the field above is based on data provided by your Ledger Device. You should <b>never</b> re-use the same OTS Key for more than 1 transaction. As you are using a Ledger Device, you can rest assured your Device will keep track of all used signatures for you. As a result, you cannot change the OTS Key that will be used to sign this transaction as the Ledger Device will automatically use the next one in line.</p>
                     {{else}}
-                    <p>The <strong>OTS (One Time Signature)</strong> Key Index in the field above is estimated based on data provided by the QRL node you're connected to. You should <b>never</b> re-use the same OTS Key for more than 1 transaction. If you are unsure, it is safest to write down all used OTS Key Indexes, and store them in a safe place.</p>
+                    <p>The <strong>OTS (One Time Signature)</strong> Key Index above is the wallet's best guess, based on data from the connected QRL node and keys recorded locally as signed. It may miss keys signed elsewhere, and local records can be lost if wallet data is cleared. <b>Never</b> re-use an OTS Key. Keep a separate written record of every OTS Key Index you use, and check it before signing.</p>
                     {{/if}}
                   </div>
                 </div>
@@ -412,7 +412,7 @@
               <img class="transactionTypeImage" src="/img/icons/send.svg" />
               <div class="">
                 <div class="text-lg font-semibold">
-                  Spend proposal sent
+                  Spend proposal relayed
                 </div>
               </div>
               <div class="floatright">
@@ -494,6 +494,12 @@
   <div id="transactionGenFailed" class="rounded-xl border border-base-300 bg-base-100 p-4 pageSegment" style="display: none;">
     <h4>Transaction Generation Failed</h4>
     <p style="word-wrap: break-word; word-break: break-all;">Error: {{transactionGenerationError}}</p>
+    <button type="button" class="btn btn-primary retryMultiSigSpend">Edit and try again</button>
+  </div>
+  <div id="transactionFailed" class="rounded-xl border border-base-300 bg-base-100 p-4 pageSegment" role="alert" style="display: none;">
+    <h4>Multisig Spend Proposal Failed</h4>
+    <p style="word-wrap: break-word; word-break: break-all;">{{transactionFailed}}</p>
+    <button type="button" class="btn btn-primary retryMultiSigSpend">Edit and try again</button>
   </div>
   <dialog class="modal" id="chooseSpendAddress">
   <div class="modal-box wallet-modal-box">
@@ -519,7 +525,7 @@
         </thead>
         <tbody>
           {{#each msAddresses}}
-            <tr>
+            <tr data-balance-shor="{{this.balanceShor}}">
               <td style="color: #000;">
                 {{this.address}}
               </td>

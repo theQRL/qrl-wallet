@@ -136,20 +136,26 @@ async function getLedgerRetrieveSignature(request, callback) {
   }
 }
 
-function confirmMessageCreation() {
-  const tx = Session.get('messageCreationConfirmationResponse')
+async function confirmMessageCreation() {
+  const operation = beginOtsSigningOperation('messageCreationConfirmation', 'messageCreationConfirmationResponse')
+  if (!operation) return
+  const { transaction: tx, otsKey } = operation
 
   // Re-check reuse at the point of signing, not only at generate time: the
   // user may have sat on this screen while that index was consumed
   // elsewhere. Once the key signs, reuse discloses it.
-  if (otsKeyReuseBlocksSigning(parseInt(Session.get('messageCreationConfirmation').otsKey, 10))) {
+  if (await otsKeyReuseBlocksSigning(otsKey)) {
+    $('#relaying').hide()
+    return
+  }
+  if (!otsSigningOperationStillCurrent(operation)) {
     $('#relaying').hide()
     return
   }
 
   // Set OTS Key Index for seed wallets
   if (getXMSSDetails().walletType === 'seed') {
-    XMSS_OBJECT.setIndex(parseInt(Session.get('messageCreationConfirmation').otsKey, 10))
+    XMSS_OBJECT.setIndex(otsKey)
   }
 
   // Concatenate Uint8Arrays

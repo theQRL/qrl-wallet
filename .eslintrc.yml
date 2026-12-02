@@ -138,6 +138,7 @@ globals:
   addressForAPI: true
   advanceSeedOtsAfterRelayFailure: true
   anyAddressToRawAddress: true
+  beginOtsSigningOperation: true
   binaryToBytes: true
   binaryToQrlAddress: true
   bytesToHex: true
@@ -163,6 +164,7 @@ globals:
   numberToString: true
   otsIndexUsed: true
   otsKeyReuseBlocksSigning: true
+  otsSigningOperationStillCurrent: true
   otsKeyValidationRules: true
   otsKeysTotal: true
   passwordPolicyValid: true
