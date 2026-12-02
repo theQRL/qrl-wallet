@@ -53,9 +53,11 @@
       <fieldset class="fieldset w-full">
         <legend class="fieldset-legend">Token Creation Tx Hash</legend>
         <div class="join w-full">
-          <input type="text" placeholder="TxHash" class="input input-bordered join-item w-full bg-base-100">
-          <button class="btn btn-secondary join-item" type="button">Add Token</button>
+          <input id="tokenCreationHash" type="text" placeholder="TxHash" class="input input-bordered join-item w-full bg-base-100" autocomplete="off">
+          <button id="addTokenByHash" class="btn btn-secondary join-item" type="button">Add Token</button>
         </div>
+        {{#if tokenHashLoading}}<p class="mt-2">Loading token...</p>{{/if}}
+        {{#if tokenHashError}}<p class="text-error mt-2" role="alert">{{tokenHashError}}</p>{{/if}}
       </fieldset>
     </div>
 

@@ -1,6 +1,9 @@
 import { FlowRouter } from 'meteor/ostrio:flow-router-extra'
 
 Template.appMultisigMenu.helpers({
+  otsKeysRemaining() {
+    return Session.get('otsKeysRemaining')
+  },
   isActiveTab(p) {
     if (Session.get('activeMultisigTab') === p) {
       return 'tab-active'

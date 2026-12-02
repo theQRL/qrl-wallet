@@ -808,23 +808,19 @@ const qrlApi = (api, request, callback) => {
       }
     })
 
-    // Determine node with highest block height and set as bestNode
-    const bestNode = {}
-    bestNode.grpc = ''
-    bestNode.height = 0
-    activeNodes.forEach((node) => {
-      if (node.height > bestNode.height) {
-        bestNode.grpc = node.grpc
-        bestNode.height = node.height
-      }
-    })
+    // A health refresh can temporarily remove a client while its node is still
+    // marked active. Only choose a node with a client for this API call.
+    const bestNode = activeNodes
+      .filter((node) => qrlClient[node.grpc]
+        && typeof qrlClient[node.grpc][api] === 'function')
+      .sort((a, b) => b.height - a.height)[0]
 
     console.log('bestNode:', bestNode)
 
     // If all nodes are offline, fail
-    if (activeNodes.length === 0) {
+    if (!bestNode) {
       const myError = errorCallback(
-        'The wallet server cannot connect to any API node',
+        'The wallet server cannot connect to an API node for this request',
         'Cannot connect to API',
         '**ERROR/noActiveNodes/b**'
       )

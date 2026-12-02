@@ -2,7 +2,8 @@ const assert = require('node:assert/strict')
 const test = require('node:test')
 const jiti = require('jiti')(`${process.cwd()}/package.json`)
 
-const createOtsReservationStore = jiti('./imports/startup/client/ots-reservations.js').default
+const { default: createOtsReservationStore, nextOtsSuggestionAfterSigning } =
+  jiti('./imports/startup/client/ots-reservations.js')
 
 function sharedStorage() {
   const data = new Map()
@@ -58,4 +59,13 @@ test('reservation fails closed when storage or cross-window locking is unavailab
   }
   const store = createOtsReservationStore(() => brokenStorage, () => sharedLocks())
   await assert.rejects(store.reserve('Qaddress', 0, () => false), /Storage unavailable/)
+})
+
+test('the next suggestion skips an out-of-order key already signed locally', () => {
+  const used = { 9: 1 }
+  assert.equal(nextOtsSuggestionAfterSigning(7, 9, used), 10)
+  used[7] = 1
+  assert.equal(nextOtsSuggestionAfterSigning(7, 7, used), 8)
+  used[8] = 1
+  assert.equal(nextOtsSuggestionAfterSigning(8, 8, used), 10)
 })

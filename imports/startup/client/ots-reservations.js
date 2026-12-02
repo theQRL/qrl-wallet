@@ -1,5 +1,14 @@
 const STORAGE_PREFIX = 'qrl-wallet-signed-ots:'
 
+export const nextOtsSuggestionAfterSigning = (currentEstimate, signedIndex, used) => {
+  let nextKey = Number.isInteger(currentEstimate)
+    ? Math.max(currentEstimate, signedIndex + 1) : signedIndex + 1
+  while (used[nextKey] === 1) {
+    nextKey += 1
+  }
+  return nextKey
+}
+
 export default function createOtsReservationStore(getStorage, getLocks) {
   const cached = new Map()
 

@@ -11,7 +11,7 @@ import BetterStorage from 'meteor-better-storage'
 import Qrl from '@theqrl/hw-app-qrl'
 import TransportWebUSB from '@ledgerhq/hw-transport-webusb'
 import { BigNumber } from 'bignumber.js'
-import createOtsReservationStore from './ots-reservations'
+import createOtsReservationStore, { nextOtsSuggestionAfterSigning } from './ots-reservations'
 import { beginOtsConfirmation, otsConfirmationIsCurrent } from './ots-confirmation'
 import uint64ToBigEndianBytes from './uint64-bytes'
 
@@ -342,11 +342,10 @@ markLocalOtsKeyAsConsumed = (otsKey) => {
   Session.set('otsBitfield', updatedOtsBitfield)
 
   const currentEstimate = parseInt(Session.get('otsKeyEstimate'), 10)
-  if (Number.isInteger(currentEstimate)) {
-    Session.set('otsKeyEstimate', Math.max(currentEstimate, parsedOtsKey + 1))
-  } else {
-    Session.set('otsKeyEstimate', parsedOtsKey + 1)
-  }
+  const nextKey = nextOtsSuggestionAfterSigning(
+    currentEstimate, parsedOtsKey, updatedOtsBitfield
+  )
+  Session.set('otsKeyEstimate', nextKey)
 
   const currentRemaining = parseInt(Session.get('otsKeysRemaining'), 10)
   if (Number.isInteger(currentRemaining) && !wasAlreadyConsumed) {
@@ -355,7 +354,7 @@ markLocalOtsKeyAsConsumed = (otsKey) => {
 
   const otsInput = document.getElementById('otsKey')
   if (otsInput) {
-    otsInput.value = parsedOtsKey + 1
+    otsInput.value = nextKey
   }
 }
 
@@ -374,7 +373,7 @@ advanceSeedOtsAfterRelayFailure = (confirmationSessionKey) => {
   markLocalOtsKeyAsConsumed(usedOtsKey)
   Session.set(
     confirmationSessionKey,
-    Object.assign({}, confirmation, { otsKey: usedOtsKey + 1 })
+    Object.assign({}, confirmation, { otsKey: Session.get('otsKeyEstimate') })
   )
 }
 
