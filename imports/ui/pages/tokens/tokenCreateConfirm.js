@@ -6,6 +6,8 @@ import helpers from '@theqrl/explorer-helpers'
 import qrlNft from '@theqrl/nft-providers'
 import _ from 'underscore'
 
+let tokenCreationInFlight = false
+
 function tokenCreationHashableBytes(tx) {
   let bytes = concatenateTypedArrays(
     Uint8Array,
@@ -31,6 +33,7 @@ function tokenCreationHashableBytes(tx) {
 async function confirmTokenCreation() {
   const operation = beginOtsSigningOperation('tokenCreationConfirmation', 'tokenCreationConfirmationResponse')
   if (!operation) {
+    tokenCreationInFlight = false
     $('#relaying').hide()
     return
   }
@@ -40,14 +43,17 @@ async function confirmTokenCreation() {
   // user may have sat on this screen while that index was consumed
   // elsewhere. Once the key signs, reuse discloses it.
   if (!otsSigningOperationStillCurrent(operation)) {
+    tokenCreationInFlight = false
     $('#relaying').hide()
     return
   }
   if (await otsKeyReuseBlocksSigning(otsKey)) {
+    tokenCreationInFlight = false
     $('#relaying').hide()
     return
   }
   if (!otsSigningOperationStillCurrent(operation)) {
+    tokenCreationInFlight = false
     $('#relaying').hide()
     return
   }
@@ -78,6 +84,7 @@ async function confirmTokenCreation() {
   tx.network = selectedNetwork()
 
   wrapMeteorCall('confirmTokenCreation', tx, (err, res) => {
+    tokenCreationInFlight = false
     if (err || !res || res.error) {
       $('#tokenCreationConfirmation').hide()
       $('#transactionFailed').show()
@@ -101,6 +108,7 @@ async function confirmTokenCreation() {
 }
 
 function cancelTransaction() {
+  tokenCreationInFlight = false
   Session.set('tokenCreationConfirmation', '')
   Session.set('tokenCreationConfirmationResponse', '')
 
@@ -111,11 +119,14 @@ function cancelTransaction() {
 }
 
 Template.appTokenCreationConfirm.onRendered(() => {
+  tokenCreationInFlight = false
   window.walletUi.initDropdowns('select')
 })
 
 Template.appTokenCreationConfirm.events({
   'click #confirmToken': () => {
+    if (tokenCreationInFlight) return
+    tokenCreationInFlight = true
     $('#relaying').show()
     setTimeout(() => { confirmTokenCreation() }, 200)
   },
