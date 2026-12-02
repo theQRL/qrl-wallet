@@ -6,75 +6,93 @@ import helpers from '@theqrl/explorer-helpers'
 import qrlNft from '@theqrl/nft-providers'
 import _ from 'underscore'
 
-function confirmTokenCreation() {
-  const tx = Session.get('tokenCreationConfirmationResponse')
+let tokenCreationInFlight = false
 
-  // Re-check reuse at the point of signing, not only at generate time: the
-  // user may have sat on this screen while that index was consumed
-  // elsewhere. Once the key signs, reuse discloses it.
-  if (otsKeyReuseBlocksSigning(parseInt(Session.get('tokenCreationConfirmation').otsKey, 10))) {
-    $('#relaying').hide()
-    return
-  }
-
-  // Set OTS Key Index in XMSS object
-  XMSS_OBJECT.setIndex(parseInt(Session.get('tokenCreationConfirmation').otsKey, 10))
-
-  // Concatenate Uint8Arrays
-  let tmptxnhash = concatenateTypedArrays(
+function tokenCreationHashableBytes(tx) {
+  let bytes = concatenateTypedArrays(
     Uint8Array,
-    // tx.extended_transaction_unsigned.addr_from,
     toBigendianUint64BytesUnsigned(tx.extended_transaction_unsigned.tx.fee),
     tx.extended_transaction_unsigned.tx.token.symbol,
     tx.extended_transaction_unsigned.tx.token.name,
     tx.extended_transaction_unsigned.tx.token.owner,
-    toBigendianUint64BytesUnsigned(tx.extended_transaction_unsigned.tx.token.decimals) // eslint-disable-line
+    toBigendianUint64BytesUnsigned(tx.extended_transaction_unsigned.tx.token.decimals)
   )
 
-  // Now append initial balances tmptxnhash
-  const tokenHoldersRaw = tx.extended_transaction_unsigned.tx.token.initial_balances
-  for (let i = 0; i < tokenHoldersRaw.length; i += 1) {
-    // Add address
-    tmptxnhash = concatenateTypedArrays(
+  const initialBalances = tx.extended_transaction_unsigned.tx.token.initial_balances
+  for (let i = 0; i < initialBalances.length; i += 1) {
+    bytes = concatenateTypedArrays(
       Uint8Array,
-      tmptxnhash,
-      tokenHoldersRaw[i].address // eslint-disable-line
-    )
-
-    // Add amount
-    tmptxnhash = concatenateTypedArrays(
-      Uint8Array,
-      tmptxnhash,
-      toBigendianUint64BytesUnsigned(tokenHoldersRaw[i].amount) // eslint-disable-line
+      bytes,
+      initialBalances[i].address,
+      toBigendianUint64BytesUnsigned(initialBalances[i].amount)
     )
   }
+  return toUint8Vector(bytes)
+}
 
-  // Convert Uint8Array to VectorUChar
-  const hashableBytes = toUint8Vector(tmptxnhash)
+function signTokenCreation(tx, otsKey) {
+  const unsignedTx = tx.extended_transaction_unsigned.tx
+  XMSS_OBJECT.setIndex(otsKey)
+  const shaSum = QRLLIB.sha2_256(tokenCreationHashableBytes(tx))
+  unsignedTx.signature = binaryToBytes(XMSS_OBJECT.sign(shaSum))
 
-  // Create sha256 sum of hashableBytes
-  const shaSum = QRLLIB.sha2_256(hashableBytes)
-
-  // Sign the sha sum
-  tx.extended_transaction_unsigned.tx.signature = binaryToBytes(XMSS_OBJECT.sign(shaSum))
-
-  // Calculate transaction hash
   const txnHashConcat = concatenateTypedArrays(
     Uint8Array,
     binaryToBytes(shaSum),
-    tx.extended_transaction_unsigned.tx.signature,
-    hexToBytes(XMSS_OBJECT.getPK()) // eslint-disable-line
+    unsignedTx.signature,
+    hexToBytes(XMSS_OBJECT.getPK())
   )
+  const txnHash = QRLLIB.bin2hstr(QRLLIB.sha2_256(toUint8Vector(txnHashConcat)))
+  unsignedTx.transaction_hash = hexToBytes(txnHash)
+  return txnHash
+}
 
-  const txnHashableBytes = toUint8Vector(txnHashConcat)
+async function confirmTokenCreation() {
+  const operation = beginOtsSigningOperation('tokenCreationConfirmation', 'tokenCreationConfirmationResponse')
+  if (!operation) {
+    tokenCreationInFlight = false
+    $('#relaying').hide()
+    return
+  }
+  const { transaction: tx, otsKey } = operation
 
-  const txnHash = QRLLIB.bin2hstr(QRLLIB.sha2_256(txnHashableBytes))
+  // Re-check reuse at the point of signing, not only at generate time: the
+  // user may have sat on this screen while that index was consumed
+  // elsewhere. Once the key signs, reuse discloses it.
+  if (!otsSigningOperationStillCurrent(operation)) {
+    tokenCreationInFlight = false
+    $('#relaying').hide()
+    return
+  }
+  if (await otsKeyReuseBlocksSigning(otsKey)) {
+    tokenCreationInFlight = false
+    $('#relaying').hide()
+    return
+  }
+  if (!otsSigningOperationStillCurrent(operation)) {
+    tokenCreationInFlight = false
+    $('#relaying').hide()
+    return
+  }
+
+  let txnHash
+  try {
+    txnHash = signTokenCreation(tx, otsKey)
+    tx.network = selectedNetwork()
+  } catch (error) {
+    tokenCreationInFlight = false
+    $('#relaying').hide()
+    $('#tokenCreationConfirmation').hide()
+    Session.set('transactionFailed', 'Token creation could not be completed before relay. The selected OTS key remains reserved; check your OTS record before trying again.')
+    $('#transactionFailed').show()
+    advanceSeedOtsAfterRelayFailure('tokenCreationConfirmation')
+    return
+  }
 
   console.log('Txn Hash: ', txnHash)
 
-  tx.network = selectedNetwork()
-
   wrapMeteorCall('confirmTokenCreation', tx, (err, res) => {
+    tokenCreationInFlight = false
     if (err || !res || res.error) {
       $('#tokenCreationConfirmation').hide()
       $('#transactionFailed').show()
@@ -98,6 +116,7 @@ function confirmTokenCreation() {
 }
 
 function cancelTransaction() {
+  tokenCreationInFlight = false
   Session.set('tokenCreationConfirmation', '')
   Session.set('tokenCreationConfirmationResponse', '')
 
@@ -108,11 +127,14 @@ function cancelTransaction() {
 }
 
 Template.appTokenCreationConfirm.onRendered(() => {
+  tokenCreationInFlight = false
   window.walletUi.initDropdowns('select')
 })
 
 Template.appTokenCreationConfirm.events({
   'click #confirmToken': () => {
+    if (tokenCreationInFlight) return
+    tokenCreationInFlight = true
     $('#relaying').show()
     setTimeout(() => { confirmTokenCreation() }, 200)
   },

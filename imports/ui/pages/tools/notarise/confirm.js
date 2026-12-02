@@ -4,7 +4,7 @@ import { FlowRouter } from 'meteor/ostrio:flow-router-extra'
 import { isElectrified, createTransport } from '../../../../startup/client/functions'
 import './confirm.html'
 
-let ledgerSignRequestInFlight = false
+let confirmationInFlight = false
 const LEDGER_APDU_OK = 0x9000
 
 function showRelayOnlyState() {
@@ -141,20 +141,35 @@ async function getLedgerRetrieveSignature(request, callback) {
   }
 }
 
-function confirmMessageCreation() {
-  const tx = Session.get('notariseCreationConfirmationResponse')
+async function confirmMessageCreation() {
+  const operation = beginOtsSigningOperation('notariseCreationConfirmation', 'notariseCreationConfirmationResponse')
+  if (!operation) {
+    confirmationInFlight = false
+    $('#relaying').hide()
+    $('#notariseCreationConfirmation').hide()
+    Session.set('transactionFailed', 'The notarisation confirmation is no longer available. Please review and try again.')
+    $('#transactionFailed').show()
+    return
+  }
+  const { transaction: tx, otsKey } = operation
 
   // Re-check reuse at the point of signing, not only at generate time: the
   // user may have sat on this screen while that index was consumed
   // elsewhere. Once the key signs, reuse discloses it.
-  if (otsKeyReuseBlocksSigning(parseInt(Session.get('notariseCreationConfirmation').otsKey, 10))) {
+  if (await otsKeyReuseBlocksSigning(otsKey)) {
+    confirmationInFlight = false
+    $('#relaying').hide()
+    return
+  }
+  if (!otsSigningOperationStillCurrent(operation)) {
+    confirmationInFlight = false
     $('#relaying').hide()
     return
   }
 
   // Set OTS Key Index in XMSS object
   if (getXMSSDetails().walletType === 'seed') {
-    XMSS_OBJECT.setIndex(parseInt(Session.get('notariseCreationConfirmation').otsKey, 10))
+    XMSS_OBJECT.setIndex(otsKey)
   }
 
   // Concatenate Uint8Arrays
@@ -188,12 +203,14 @@ function confirmMessageCreation() {
     const txnHashableBytes = toUint8Vector(txnHashConcat)
 
     const txnHash = QRLLIB.bin2hstr(QRLLIB.sha2_256(txnHashableBytes))
+    tx.extended_transaction_unsigned.tx.transaction_hash = hexToBytes(txnHash)
 
     console.log('Txn Hash: ', txnHash)
 
     tx.network = selectedNetwork()
 
     wrapMeteorCall('confirmMessageCreation', tx, (err, res) => {
+      confirmationInFlight = false
       if (err || !res || res.error) {
         $('#notariseCreationConfirmation').hide()
         $('#transactionFailed').show()
@@ -215,11 +232,6 @@ function confirmMessageCreation() {
       }
     })
   } else if (getXMSSDetails().walletType === 'ledger') {
-    if (ledgerSignRequestInFlight) {
-      return
-    }
-    ledgerSignRequestInFlight = true
-
     // Reset ledger sign modal view state
     $('#awaitingLedgerConfirmation').show()
     $('#signOnLedgerRejected').hide()
@@ -236,7 +248,7 @@ function confirmMessageCreation() {
         // Clear session state for transaction
         Session.set('ledgerTransaction', '')
         Session.set('ledgerTransactionHash', '')
-        ledgerSignRequestInFlight = false
+        confirmationInFlight = false
       },
       onApprove: () => {
         // Hide modal, and show relaying message
@@ -253,12 +265,12 @@ function confirmMessageCreation() {
               || (err && (err.reason || err.message))
               || 'Failed to relay transaction'
             Session.set('transactionFailed', errorMessage)
-            ledgerSignRequestInFlight = false
+            confirmationInFlight = false
           } else {
             Session.set('transactionHash', Session.get('ledgerTransactionHash'))
             Session.set('transactionSignature', res.response.signature)
             Session.set('transactionRelayedThrough', res.relayed)
-            ledgerSignRequestInFlight = false
+            confirmationInFlight = false
 
             // Send to result page.
             const params = { }
@@ -278,28 +290,28 @@ function confirmMessageCreation() {
       if (err || !txn) {
         $('#awaitingLedgerConfirmation').hide()
         $('#signOnLedgerError').show()
-        ledgerSignRequestInFlight = false
+        confirmationInFlight = false
         return
       }
 
       if (ledgerResponseTimedOut(txn)) {
         $('#awaitingLedgerConfirmation').hide()
         $('#signOnLedgerTimeout').show()
-        ledgerSignRequestInFlight = false
+        confirmationInFlight = false
         return
       }
 
       if (getLedgerResponseCode(txn) === 27014) {
         $('#awaitingLedgerConfirmation').hide()
         $('#signOnLedgerRejected').show()
-        ledgerSignRequestInFlight = false
+        confirmationInFlight = false
         return
       }
 
       if (!ledgerResponseSuccessful(txn)) {
         $('#awaitingLedgerConfirmation').hide()
         $('#signOnLedgerError').show()
-        ledgerSignRequestInFlight = false
+        confirmationInFlight = false
         return
       }
 
@@ -309,7 +321,7 @@ function confirmMessageCreation() {
 
         if (err || !sigResponse) {
           $('#signOnLedgerError').show()
-          ledgerSignRequestInFlight = false
+          confirmationInFlight = false
           return
         }
 
@@ -321,18 +333,18 @@ function confirmMessageCreation() {
           if (Session.get('transactionConfirmation').otsKey >= 256) {
             $('#noRemainingSignatures').show()
           }
-          ledgerSignRequestInFlight = false
+          confirmationInFlight = false
         // Check if the the request timed out waiting for response on ledger
         } else if (ledgerResponseTimedOut(sigResponse)) {
           $('#signOnLedgerTimeout').show()
-          ledgerSignRequestInFlight = false
+          confirmationInFlight = false
         // Check for unknown errors
         } else if ((sigResponseCode === 1) && (sigResponse.error_message === 'Unknown error code')) {
           $('#signOnLedgerError').show()
-          ledgerSignRequestInFlight = false
+          confirmationInFlight = false
         } else if (!ledgerResponseSuccessful(sigResponse)) {
           $('#signOnLedgerError').show()
-          ledgerSignRequestInFlight = false
+          confirmationInFlight = false
         } else {
           // Show confirmation message
           $('#ledgerHasConfirmed').show()
@@ -350,6 +362,7 @@ function confirmMessageCreation() {
           const txnHashableBytes = toUint8Vector(txnHashConcat)
 
           const txnHash = QRLLIB.bin2hstr(QRLLIB.sha2_256(txnHashableBytes))
+          tx.extended_transaction_unsigned.tx.transaction_hash = hexToBytes(txnHash)
 
           console.log('Txn Hash: ', txnHash)
 
@@ -369,7 +382,7 @@ function confirmMessageCreation() {
 }
 
 function cancelTransaction() {
-  ledgerSignRequestInFlight = false
+  confirmationInFlight = false
   Session.set('notariseCreationConfirmation', '')
   Session.set('notariseCreationConfirmationResponse', '')
 
@@ -380,15 +393,16 @@ function cancelTransaction() {
 }
 
 Template.appNotariseConfirm.onRendered(() => {
-  ledgerSignRequestInFlight = false
+  confirmationInFlight = false
   window.walletUi.initDropdowns('select')
 })
 
 Template.appNotariseConfirm.events({
   'click #confirmMessage': () => {
-    if (ledgerSignRequestInFlight) {
+    if (confirmationInFlight) {
       return
     }
+    confirmationInFlight = true
     $('#signOnLedgerRejected').hide()
     $('#signOnLedgerTimeout').hide()
     setTimeout(() => { confirmMessageCreation() }, 200)

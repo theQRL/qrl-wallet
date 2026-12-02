@@ -15,6 +15,7 @@ import util from 'util'
 import TransportNodeHid from '@ledgerhq/hw-transport-node-hid'
 import Qrl from '@theqrl/hw-app-qrl/lib/Qrl'
 import { QRLPROTO_SHA256 } from '@theqrl/qrl-proto-sha256'
+import { getPushTransactionError, toHexString } from './push-transaction-response'
 
 // Local compatibility additions for node versions newer than the published
 // qrl-proto-sha256 package.
@@ -186,42 +187,6 @@ function toBuffer(ab) {
   return buffer
 }
 
-function toHexString(value) {
-  if (value === null || value === undefined) {
-    return ''
-  }
-  if (typeof value === 'string') {
-    return value.startsWith('0x') ? value.slice(2) : value
-  }
-  try {
-    return Buffer.from(value).toString('hex')
-  } catch (err) {
-    return ''
-  }
-}
-
-function parseGrpcErrorCode(value) {
-  if (value === null || value === undefined || value === '') {
-    return 0
-  }
-  if (typeof value === 'number') {
-    return Number.isFinite(value) ? value : 0
-  }
-  if (typeof value === 'string') {
-    const parsed = parseInt(value, 10)
-    return Number.isFinite(parsed) ? parsed : 0
-  }
-  try {
-    const codeBytes = Buffer.from(value)
-    if (codeBytes.length === 0) {
-      return 0
-    }
-    return codeBytes.readUIntBE(0, codeBytes.length)
-  } catch (err) {
-    return 0
-  }
-}
-
 // gRPC follows Node's error-first contract, so a failed call yields (err, null).
 // Reading the response before checking both throws inside a callback that runs
 // on a later event-loop turn, where neither the lexical try nor Meteor's method
@@ -300,42 +265,6 @@ function checkCollectionBound(value, name, limit = MAX_DDP_COLLECTION_ENTRIES) {
     )
   }
   return value
-}
-
-function getPushTransactionError(response) {
-  if (!response || typeof response !== 'object') {
-    return 'Empty pushTransaction response'
-  }
-
-  const errorCode = parseGrpcErrorCode(
-    response.error_code || response.errorCode
-  )
-  const errorDescription = String(
-    response.error_description
-    || response.errorDescription
-    || ''
-  ).trim()
-  const hasTxHash = toHexString(response.tx_hash).length > 0
-
-  if (errorCode !== 0) {
-    if (errorDescription) {
-      return `Node rejected transaction (${errorCode}): ${errorDescription}`
-    }
-    return `Node rejected transaction (${errorCode})`
-  }
-
-  if (
-    errorDescription.length > 0
-    && errorDescription.toLowerCase() !== 'no error'
-  ) {
-    return `Node rejected transaction: ${errorDescription}`
-  }
-
-  if (!hasTxHash) {
-    return 'Missing tx hash in pushTransaction response'
-  }
-
-  return null
 }
 
 const errorCallback = (error, message, alert) => {
@@ -879,23 +808,19 @@ const qrlApi = (api, request, callback) => {
       }
     })
 
-    // Determine node with highest block height and set as bestNode
-    const bestNode = {}
-    bestNode.grpc = ''
-    bestNode.height = 0
-    activeNodes.forEach((node) => {
-      if (node.height > bestNode.height) {
-        bestNode.grpc = node.grpc
-        bestNode.height = node.height
-      }
-    })
+    // A health refresh can temporarily remove a client while its node is still
+    // marked active. Only choose a node with a client for this API call.
+    const bestNode = activeNodes
+      .filter((node) => qrlClient[node.grpc]
+        && typeof qrlClient[node.grpc][api] === 'function')
+      .sort((a, b) => b.height - a.height)[0]
 
     console.log('bestNode:', bestNode)
 
     // If all nodes are offline, fail
-    if (activeNodes.length === 0) {
+    if (!bestNode) {
       const myError = errorCallback(
-        'The wallet server cannot connect to any API node',
+        'The wallet server cannot connect to an API node for this request',
         'Cannot connect to API',
         '**ERROR/noActiveNodes/b**'
       )
@@ -1215,6 +1140,20 @@ const getMultiSigSpendTxsByAddress = (request, callback) => {
       '**ERROR/GetMultiSigSpendTxsByAddress**'
     )
     callback(myError, null)
+  }
+}
+
+const getVoteStats = (request, callback) => {
+  try {
+    qrlApi('GetVoteStats', request, (error, response) => {
+      if (error) {
+        callback(errorCallback(error, 'Cannot access API/GetVoteStats', '**ERROR/GetVoteStats**'), null)
+      } else {
+        callback(null, response)
+      }
+    })
+  } catch (error) {
+    callback(errorCallback(error, 'Cannot access API/GetVoteStats', '**ERROR/GetVoteStats**'), null)
   }
 }
 
@@ -1570,7 +1509,9 @@ const confirmTransaction = (request, callback) => {
               txnResponse = { error: err.message, response: err.message }
               wfcb()
             } else {
-              const pushTxnError = getPushTransactionError(res)
+              const pushTxnError = getPushTransactionError(
+                res, confirmTxn.transaction_signed.transaction_hash
+              )
               if (pushTxnError) {
                 console.log(`Error: ${pushTxnError}`)
                 txnResponse = { error: pushTxnError, response: pushTxnError }
@@ -1676,16 +1617,15 @@ const confirmMultiSigCreate = (request, callback) => {
       function (wfcb) {
         try {
           qrlApi('pushTransaction', confirmTxn, (err, res) => {
-            if (err || !res) {
-              const failure = relayFailureMessage(err)
-              console.log(`Error:  ${failure}`)
-              txnResponse = { error: failure, response: failure }
+            const pushTxnError = err
+              ? relayFailureMessage(err)
+              : getPushTransactionError(res, confirmTxn.transaction_signed.transaction_hash)
+            if (pushTxnError) {
+              console.log(`Error: ${pushTxnError}`)
+              txnResponse = { error: pushTxnError, response: pushTxnError }
               wfcb()
             } else {
-              console.log(
-                'Relayed Txn: ',
-                Buffer.from(res.tx_hash).toString('hex')
-              )
+              console.log('Relayed Txn: ', toHexString(res.tx_hash))
               const hashResponse = {
                 txnHash: Buffer.from(
                   confirmTxn.transaction_signed.transaction_hash
@@ -1790,16 +1730,15 @@ const confirmMultiSigSpend = (request, callback) => {
       function (wfcb) {
         try {
           qrlApi('pushTransaction', confirmTxn, (err, res) => {
-            if (err || !res) {
-              const failure = relayFailureMessage(err)
-              console.log(`Error:  ${failure}`)
-              txnResponse = { error: failure, response: failure }
+            const pushTxnError = err
+              ? relayFailureMessage(err)
+              : getPushTransactionError(res, confirmTxn.transaction_signed.transaction_hash)
+            if (pushTxnError) {
+              console.log(`Error: ${pushTxnError}`)
+              txnResponse = { error: pushTxnError, response: pushTxnError }
               wfcb()
             } else {
-              console.log(
-                'Relayed Txn: ',
-                Buffer.from(res.tx_hash).toString('hex')
-              )
+              console.log('Relayed Txn: ', toHexString(res.tx_hash))
               const hashResponse = {
                 txnHash: Buffer.from(
                   confirmTxn.transaction_signed.transaction_hash
@@ -1890,19 +1829,50 @@ const confirmMultiSigVote = (request, callback) => {
 
   async.waterfall(
     [
-      // Relay through user node.
+      // The proposal may have executed between the browser's status check
+      // and receipt of the signed vote. Do not relay a known stale vote.
       function (wfcb) {
         try {
-          qrlApi('pushTransaction', confirmTxn, (err, res) => {
-            if (err || !res) {
-              const failure = relayFailureMessage(err)
-              console.log(`Error:  ${failure}`)
+          qrlApi('GetVoteStats', {
+            multi_sig_spend_tx_hash: confirmTxn.transaction_signed.multi_sig_vote.shared_key,
+            network: request.network,
+          }, (err, res) => {
+            const stats = res && res.vote_stats
+            if (err || !stats || !stats.shared_key
+                || !toBuffer(stats.shared_key).equals(confirmTxn.transaction_signed.multi_sig_vote.shared_key)) {
+              const failure = err ? relayFailureMessage(err) : 'Could not verify multisig proposal status'
               txnResponse = { error: failure, response: failure }
+            } else if (stats.executed) {
+              const failure = 'This multisig spend has already executed'
+              txnResponse = { error: failure, response: failure }
+            }
+            wfcb()
+          })
+        } catch (err) {
+          const failure = relayFailureMessage(err)
+          txnResponse = { error: failure, response: failure }
+          wfcb()
+        }
+      },
+      // Relay through user node.
+      function (wfcb) {
+        if (txnResponse) {
+          wfcb()
+          return
+        }
+        try {
+          qrlApi('pushTransaction', confirmTxn, (err, res) => {
+            const pushTxnError = err
+              ? relayFailureMessage(err)
+              : getPushTransactionError(res, confirmTxn.transaction_signed.transaction_hash)
+            if (pushTxnError) {
+              console.log(`Error: ${pushTxnError}`)
+              txnResponse = { error: pushTxnError, response: pushTxnError }
               wfcb()
             } else {
               console.log(
                 'Relayed Txn: ',
-                Buffer.from(res.tx_hash).toString('hex')
+                toHexString(res.tx_hash)
               )
               const hashResponse = {
                 txnHash: Buffer.from(
@@ -2777,6 +2747,15 @@ const getMultiSigSpendTxsByAddressAsync = (request) => {
   })
 }
 
+const getVoteStatsAsync = (request) => {
+  return new Promise((resolve, reject) => {
+    getVoteStats(request, (err, res) => {
+      if (err) reject(err)
+      else resolve(res)
+    })
+  })
+}
+
 const getOTSAsync = (request) => {
   return new Promise((resolve, reject) => {
     getOTS(request, (err, res) => {
@@ -3276,6 +3255,10 @@ Meteor.methods({
     const response = await getMultiSigSpendTxsByAddressAsync(request)
     console.table(response)
     return response
+  },
+  async getVoteStats(request) {
+    check(request, Object)
+    return getVoteStatsAsync(request)
   },
   async getTxnHash(request) {
     check(request, Object)

@@ -18,10 +18,12 @@ Template.multisigVote.helpers({
     return ''
   },
   proposer() {
-    return selectedProposal && selectedProposal.proposedBy
+    return Session.get('multisigTransferFromAddressSet')
+      && selectedProposal && selectedProposal.proposedBy
   },
   details() {
-    return selectedProposal && selectedProposal.outputs
+    return Session.get('multisigTransferFromAddressSet')
+      && selectedProposal && selectedProposal.outputs
   },
   transferFrom() {
     const transferFrom = {}
@@ -68,8 +70,9 @@ Template.multisigVote.helpers({
     return confirmation
   },
   transactionConfirmationFee() {
-    if (Session.get('transactionConfirmationResponse') === undefined) { return false }
-    const transactionConfirmationFee = Session.get('transactionConfirmationResponse').extended_transaction_unsigned.tx.fee / SHOR_PER_QUANTA
+    const response = Session.get('transactionConfirmationResponse')
+    if (!response || !response.extended_transaction_unsigned) { return false }
+    const transactionConfirmationFee = response.extended_transaction_unsigned.tx.fee / SHOR_PER_QUANTA
     return transactionConfirmationFee
   },
   transactionConfirmationFromMultiSig() {
@@ -103,8 +106,12 @@ Template.multisigVote.helpers({
   transactionGenerationError() {
     return Session.get('transactionGenerationError')
   },
+  transactionFailed() {
+    return Session.get('transactionFailed')
+  },
   MSStxhash() {
-    return selectedProposal && selectedProposal.txhash
+    return Session.get('multisigTransferFromAddressSet')
+      && selectedProposal && selectedProposal.txhash
   },
   isChecked(v) {
     if (Session.get('unvote') === true) {
@@ -177,6 +184,14 @@ function enableSendButton() {
   $('#confirmTransaction').html('Click to Send')
 }
 
+function showVoteFailure(message) {
+  $('#relaying').hide()
+  $('#confirmTransactionArea').hide()
+  Session.set('transactionFailed', message)
+  $('#transactionFailed').show()
+  enableSendButton()
+}
+
 function checkResult(thisTxId, failureCount) {
   try {
     // to do: processed and awaiting mining if found = true, if header is not null then has been mined and will have a block number
@@ -202,10 +217,14 @@ function checkResult(thisTxId, failureCount) {
         $('.loading').hide()
         $('#loadingHeader').hide()
       }
-    } else {
-      // Poll again
+    } else if (failureCount < POLL_MAX_CHECKS) {
       // eslint-disable-next-line no-use-before-define
-      setTimeout(() => { pollTransaction(thisTxId) }, POLL_TXN_RATE)
+      setTimeout(() => { pollTransaction(thisTxId, false, failureCount + 1) }, POLL_TXN_RATE)
+    } else {
+      Session.set('txstatus', 'Not confirmed after 10 minutes. Check the explorer before taking further action.')
+      Session.set('transactionConfirmed', 'false')
+      $('.loading').hide()
+      $('#loadingHeader').hide()
     }
   } catch (err) {
     // Most likely is that the mempool is not replying the transaction.
@@ -283,7 +302,7 @@ function generateTransaction() {
   const otsKey = document.getElementById('otsKey').value
   const pubKey = hexToBytes(getXMSSDetails().pk)
   const msTxhash = proposal && proposal.txhash
-  const formUnvote = Session.get('unvote')
+  const formUnvote = document.getElementById('vote_reject').checked
   if (!proposal || verifiedProposals.get(proposal.txhash) !== proposal) {
     $('#generating').hide()
     window.walletUi.showModal('#invalidNodeResponse')
@@ -338,12 +357,19 @@ function generateTransaction() {
     if (selectedProposal !== proposal || selectedNetwork() !== network) {
       return
     }
-    if (err) {
-      console.log('Error with voteMultisig', err)
-      Session.set('transactionGenerationError', err.reason)
+    if (err || !res || res.error) {
+      Session.set('transactionGenerationError', (res && res.error)
+        || (err && (err.reason || err.message)) || 'The node returned no transaction')
       $('#transactionGenFailed').show()
       $('#transferForm').hide()
     } else {
+      const unsigned = res.response && res.response.extended_transaction_unsigned
+      if (!unsigned || !unsigned.addr_from || !unsigned.tx
+          || !unsigned.tx.multi_sig_vote || !unsigned.tx.multi_sig_vote.shared_key) {
+        $('#generating').hide()
+        window.walletUi.showModal('#invalidNodeResponse')
+        return
+      }
       console.log('Result from voteMultisig', res)
       /*
       const resAddrsTo = res.response.extended_transaction_unsigned.tx.multi_sig_spend.addrs_to
@@ -397,7 +423,14 @@ function generateTransaction() {
 
 // TODO: port this function
 function confirmTransaction() {
-  const tx = Session.get('transactionConfirmationResponse')
+  const operation = beginOtsSigningOperation('transactionConfirmation', 'transactionConfirmationResponse')
+  if (!operation) {
+    $('#relaying').hide()
+    enableSendButton()
+    window.walletUi.showModal('#invalidNodeResponse')
+    return
+  }
+  const { transaction: tx } = operation
   const sharedKey = tx && tx.extended_transaction_unsigned && tx.extended_transaction_unsigned.tx
     && tx.extended_transaction_unsigned.tx.multi_sig_vote
     && tx.extended_transaction_unsigned.tx.multi_sig_vote.shared_key
@@ -409,47 +442,101 @@ function confirmTransaction() {
     return
   }
 
+  const confirmationLoadEpoch = proposalLoadEpoch
+  const network = selectedNetwork()
+  const proposal = selectedProposal
+  const stillCurrent = () => proposalLoadEpoch === confirmationLoadEpoch
+    && selectedNetwork() === network
+    && selectedProposal === proposal
+    && otsSigningOperationStillCurrent(operation)
+    && Buffer.from(sharedKey).equals(Buffer.from(selectedProposal.txhash, 'hex'))
+  wrapMeteorCall('getVoteStats', {
+    multi_sig_spend_tx_hash: Buffer.from(sharedKey),
+    network,
+  }, (err, res) => {
+    if (!stillCurrent()) return
+    const stats = res && res.vote_stats
+    if (err || !stats || typeof stats.executed !== 'boolean'
+        || !stats.shared_key || !Buffer.from(stats.shared_key).equals(Buffer.from(sharedKey))) {
+      showVoteFailure('Could not check whether this proposal is still open. Select Transaction to refresh and try again.')
+    } else if (stats.executed) {
+      showVoteFailure('This multisig spend has already executed. Your vote was not signed or sent.')
+    } else {
+      const signer = Buffer.from(getXMSSDetails().address.substring(1), 'hex')
+      const signatoryIndex = Array.isArray(stats.signatories)
+        ? stats.signatories.findIndex(address => Buffer.from(address).equals(signer))
+        : -1
+      const currentUnvote = Array.isArray(stats.unvotes) && stats.unvotes[signatoryIndex]
+      const requestedUnvote = tx.extended_transaction_unsigned.tx.multi_sig_vote.unvote
+      if (signatoryIndex < 0 || typeof currentUnvote !== 'boolean') {
+        showVoteFailure('Could not verify your current vote. Select Transaction to refresh and try again.')
+        return
+      }
+      if (currentUnvote === requestedUnvote) {
+        showVoteFailure(requestedUnvote
+          ? 'You have no approval to withdraw. Your vote was not signed or sent.'
+          : 'You have already approved this spend. Your vote was not signed or sent.')
+        return
+      }
+      wrapMeteorCall('getHeight', { network }, (heightError, heightResponse) => {
+        if (!stillCurrent()) return
+        const rawHeight = heightResponse && heightResponse.height
+        const rawExpiry = stats.expiry_block_number
+        const height = rawHeight === null || rawHeight === undefined ? NaN : Number(rawHeight)
+        const expiry = rawExpiry === null || rawExpiry === undefined ? NaN : Number(rawExpiry)
+        if (heightError || !Number.isSafeInteger(height) || !Number.isSafeInteger(expiry)) {
+          showVoteFailure('Could not check the proposal expiry. Select Transaction to refresh and try again.')
+        } else if (height >= expiry) {
+          showVoteFailure('This multisig spend has expired. Your vote was not signed or sent.')
+        } else {
+          // eslint-disable-next-line no-use-before-define
+          signAndRelayVote(operation, stillCurrent)
+        }
+      })
+    }
+  })
+}
+
+function multiSigVoteHashableBytes(tx) {
+  const vote = tx.extended_transaction_unsigned.tx.multi_sig_vote
+  const unvote = new Uint8Array([vote.unvote === true ? 1 : 0])
+  const bytes = concatenateTypedArrays(
+    Uint8Array,
+    toBigendianUint64BytesUnsigned(tx.extended_transaction_unsigned.tx.fee),
+    vote.shared_key,
+    unvote
+  )
+  return toUint8Vector(bytes)
+}
+
+async function signAndRelayVote(operation, stillCurrent) {
+  if (!stillCurrent()) {
+    $('#relaying').hide()
+    enableSendButton()
+    return
+  }
+  const { transaction: tx, otsKey } = operation
   // Set OTS Key Index for seed wallets
   if (getXMSSDetails().walletType === 'seed') {
     // Re-check reuse at the point of signing, not only at generate time: the
     // user may have sat on this screen while that index was consumed
     // elsewhere. Once the key signs, reuse discloses it.
-    if (otsKeyReuseBlocksSigning(parseInt(Session.get('transactionConfirmation').otsKey, 10))) {
+    if (await otsKeyReuseBlocksSigning(otsKey)) {
       $('#relaying').hide()
+      enableSendButton()
+      return
+    }
+    // Keep the reserved index consumed even if this confirmation was cancelled.
+    if (!stillCurrent()) {
+      $('#relaying').hide()
+      enableSendButton()
       return
     }
 
-    XMSS_OBJECT.setIndex(parseInt(Session.get('transactionConfirmation').otsKey, 10))
+    XMSS_OBJECT.setIndex(otsKey)
   }
 
-  let concatenatedArrays = concatenateTypedArrays(
-    Uint8Array,
-    // concatenatedArrays,
-    toBigendianUint64BytesUnsigned(tx.extended_transaction_unsigned.tx.fee) // eslint-disable-line
-  )
-
-  console.log('starting with concat: ', concatenatedArrays)
-
-  concatenatedArrays = concatenateTypedArrays(Uint8Array, concatenatedArrays, tx.extended_transaction_unsigned.tx.multi_sig_vote.shared_key)
-
-  console.log('after shared_key added: ', concatenatedArrays)
-
-  // add unvote flag
-  const unvote = new Uint8Array(1)
-
-  if (tx.extended_transaction_unsigned.tx.multi_sig_vote.unvote === true) {
-    unvote[0] = 1
-  } else {
-    unvote[0] = 0
-  }
-  concatenatedArrays = concatenateTypedArrays(Uint8Array, concatenatedArrays, unvote)
-  console.log('after unvote added', concatenatedArrays)
-
-  // Convert Uint8Array to VectorUChar
-  const hashableBytes = toUint8Vector(concatenatedArrays)
-  console.log('hashableBytes:', hashableBytes)
-  // Create sha256 sum of concatenatedarray
-  const shaSum = QRLLIB.sha2_256(hashableBytes)
+  const shaSum = QRLLIB.sha2_256(multiSigVoteHashableBytes(tx))
   console.log('shaSum:', QRLLIB.bin2hstr(shaSum))
   // Sign the transaction and relay into network.
   if (getXMSSDetails().walletType === 'seed') {
@@ -457,6 +544,7 @@ function confirmTransaction() {
     $('#relaying').show()
 
     tx.extended_transaction_unsigned.tx.signature = binaryToBytes(XMSS_OBJECT.sign(shaSum))
+    markLocalOtsKeyAsConsumed(otsKey)
 
     // Calculate transaction hash
     const txnHashConcat = concatenateTypedArrays(
@@ -469,6 +557,7 @@ function confirmTransaction() {
     const txnHashableBytes = toUint8Vector(txnHashConcat)
 
     const txnHash = QRLLIB.bin2hstr(QRLLIB.sha2_256(txnHashableBytes))
+    tx.extended_transaction_unsigned.tx.transaction_hash = hexToBytes(txnHash)
 
     console.log('Txn Hash: ', txnHash)
 
@@ -477,15 +566,11 @@ function confirmTransaction() {
 
     wrapMeteorCall('confirmMultiSigVote', tx, (err, res) => {
       if (err || !res || res.error) {
-        $('#transactionConfirmation').hide()
-        $('#transactionFailed').show()
-
         const errorMessage = (res && res.error)
           || (err && (err.reason || err.message))
           || 'Failed to relay transaction'
-        Session.set('transactionFailed', errorMessage)
+        showVoteFailure(errorMessage)
         advanceSeedOtsAfterRelayFailure('transactionConfirmation')
-        enableSendButton()
       } else {
         Session.set('transactionHash', txnHash)
         Session.set('transactionSignature', res.response.signature)
@@ -513,6 +598,8 @@ function cancelTransaction() {
   Session.set('transactionConfirmationAmount', '')
   Session.set('transactionConfirmationFee', '')
   Session.set('transactionConfirmationResponse', '')
+  Session.set('transactionConfirmationFromMultiSig', '')
+  Session.set('transactionConfirmationUnvote', '')
 
   Session.set('transactionFailed', 'User requested cancellation')
 
@@ -520,6 +607,9 @@ function cancelTransaction() {
   $('#confirmTransactionArea').hide()
   enableSendButton()
   $('#transactionResultArea').hide()
+  $('#transactionFailed').hide()
+  $('#transactionGenFailed').hide()
+  $('#transferForm').show()
 }
 
 // Function to initialise form validation
@@ -565,8 +655,13 @@ function initialiseFormValidation() {
 }
 
 Template.multisigVote.events({
+  'click .retryMultiSigVote': () => {
+    cancelTransaction()
+  },
   'click #changeAddress': () => {
-    Session.set('multisigTransferFromAddressSet', false)
+    if (Session.get('transactionConfirmationResponse')) {
+      cancelTransaction()
+    }
     // call api to get addresses
     loadMultisigs(getXMSSDetails().address, 1)
     window.walletUi.showModal('#chooseVoteAddress')
@@ -574,6 +669,11 @@ Template.multisigVote.events({
   'click #generateTransaction': (event) => {
     event.preventDefault()
     event.stopPropagation()
+    if (getXMSSDetails().walletType === 'ledger') {
+      Session.set('transactionGenerationError', 'Multisig transactions are not supported with Ledger in this wallet.')
+      $('#transactionGenFailed').show()
+      return
+    }
     // The fields live in #generateTransactionArea rather than a <form>, and on
     // the spend/vote pages that container only renders once a multisig address
     // has been chosen - so bind here, where it is guaranteed to exist. This
@@ -603,7 +703,7 @@ Template.multisigVote.events({
     }
     $('#tokenJsonbox').toggle()
   },
-  'click .checkbox': () => {
+  'change input[name="vote_action"]': () => {
     if ($('#vote_reject')[0].checked === true) {
       Session.set('unvote', true)
     } else {
@@ -654,6 +754,7 @@ Template.msvTable.events({
       return
     }
     selectedProposal = proposal
+    Session.set('unvote', false)
     Session.set('multisigTransferFromAddressSet', true)
     window.walletUi.hideModal('#chooseVoteAddress')
   },

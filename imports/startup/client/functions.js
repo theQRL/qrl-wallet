@@ -10,9 +10,23 @@ import helpers, { tokens } from '@theqrl/explorer-helpers'
 import BetterStorage from 'meteor-better-storage'
 import Qrl from '@theqrl/hw-app-qrl'
 import TransportWebUSB from '@ledgerhq/hw-transport-webusb'
+import { BigNumber } from 'bignumber.js'
+import createOtsReservationStore, { nextOtsSuggestionAfterSigning } from './ots-reservations'
+import { beginOtsConfirmation, otsConfirmationIsCurrent } from './ots-confirmation'
+import uint64ToBigEndianBytes from './uint64-bytes'
 
 const LEDGER_OTS_RECHECK_INTERVAL_MS = 3000
 let ledgerOtsRecheckInterval = null
+const localOtsReservations = createOtsReservationStore(
+  () => localStorage,
+  () => navigator.locks
+)
+const getLocallyConsumedOts = address => localOtsReservations.read(address)
+
+beginOtsSigningOperation = (confirmationKey, responseKey) => beginOtsConfirmation(
+  Session, confirmationKey, responseKey
+)
+otsSigningOperationStillCurrent = operation => otsConfirmationIsCurrent(Session, operation)
 
 const getLedgerResponseCode = (ledgerState) => {
   const responseCode = parseInt((ledgerState && ledgerState.return_code), 10)
@@ -323,24 +337,24 @@ markLocalOtsKeyAsConsumed = (otsKey) => {
   }
 
   const updatedOtsBitfield = Object.assign({}, Session.get('otsBitfield') || {})
+  const wasAlreadyConsumed = updatedOtsBitfield[parsedOtsKey] === 1
   updatedOtsBitfield[parsedOtsKey] = 1
   Session.set('otsBitfield', updatedOtsBitfield)
 
   const currentEstimate = parseInt(Session.get('otsKeyEstimate'), 10)
-  if (Number.isInteger(currentEstimate)) {
-    Session.set('otsKeyEstimate', Math.max(currentEstimate, parsedOtsKey + 1))
-  } else {
-    Session.set('otsKeyEstimate', parsedOtsKey + 1)
-  }
+  const nextKey = nextOtsSuggestionAfterSigning(
+    currentEstimate, parsedOtsKey, updatedOtsBitfield
+  )
+  Session.set('otsKeyEstimate', nextKey)
 
   const currentRemaining = parseInt(Session.get('otsKeysRemaining'), 10)
-  if (Number.isInteger(currentRemaining)) {
+  if (Number.isInteger(currentRemaining) && !wasAlreadyConsumed) {
     Session.set('otsKeysRemaining', Math.max(0, currentRemaining - 1))
   }
 
   const otsInput = document.getElementById('otsKey')
   if (otsInput) {
-    otsInput.value = parsedOtsKey + 1
+    otsInput.value = nextKey
   }
 }
 
@@ -359,7 +373,7 @@ advanceSeedOtsAfterRelayFailure = (confirmationSessionKey) => {
   markLocalOtsKeyAsConsumed(usedOtsKey)
   Session.set(
     confirmationSessionKey,
-    Object.assign({}, confirmation, { otsKey: usedOtsKey + 1 })
+    Object.assign({}, confirmation, { otsKey: Session.get('otsKeyEstimate') })
   )
 }
 
@@ -509,28 +523,7 @@ binaryToQrlAddress = (binary) => {
 }
 
 // Take input and convert to unsigned uint64 bigendian bytes
-toBigendianUint64BytesUnsigned = (input, bufferResponse = false) => {
-  if (!Number.isInteger(input)) {
-    input = parseInt(input, 10) // eslint-disable-line
-  }
-
-  const byteArray = [0, 0, 0, 0, 0, 0, 0, 0]
-
-  for (let index = 0; index < byteArray.length; index += 1) {
-    const byte = input & 0xff // eslint-disable-line no-bitwise
-    byteArray[index] = byte
-    input = (input - byte) / 256 // eslint-disable-line
-  }
-
-  byteArray.reverse()
-
-  if (bufferResponse === true) {
-    const result = Buffer.from(byteArray)
-    return result
-  }
-  const result = Uint8Array.from(byteArray)
-  return result
-}
+toBigendianUint64BytesUnsigned = uint64ToBigEndianBytes
 
 toUint8Vector = (arr) => {
   const vec = new QRLLIB.Uint8Vector()
@@ -645,7 +638,7 @@ getBalance = (getAddress, callBack) => {
   }
 
   wrapMeteorCall('getAddressState', request, async (err, res) => {
-    if (err) {
+    if (err || !res || !res.state) {
       console.log('err: ', err)
       Session.set('transferFromBalance', 0)
       Session.set('transferFromTokenState', [])
@@ -655,6 +648,9 @@ getBalance = (getAddress, callBack) => {
       Session.set('otsBitfield', {})
       Session.set('errorLoadingTransactions', true)
       Session.set('loadingTransactions', false)
+      if (typeof callBack === 'function') {
+        callBack(err || new Error('The node returned no address state'))
+      }
     } else {
       if (res.state.address !== '') {
         Session.set('transferFromBalance', res.state.balance / SHOR_PER_QUANTA)
@@ -671,8 +667,12 @@ getBalance = (getAddress, callBack) => {
         request.page_count = 1
         request.unused_ots_index_from = 0
         Meteor.call('getOTS', request, (error, result) => {
-          if (err) {
-            console.log('err: ', err)
+          const otsError = error || (!result || !Array.isArray(result.ots_bitfield_by_page)
+            || !result.ots_bitfield_by_page[0]
+            || !Array.isArray(result.ots_bitfield_by_page[0].ots_bitfield)
+            ? new Error('The node returned no OTS data') : null)
+          if (otsError) {
+            console.log('getOTS error: ', otsError)
             Session.set('transferFromBalance', 0)
             Session.set('transferFromTokenState', [])
             Session.set('address', 'Error')
@@ -687,10 +687,26 @@ getBalance = (getAddress, callBack) => {
             const ots = otsParse(result, totalSignatures)
             res.ots = ots
             res.ots.keysConsumed = res.state.used_ots_key_count
-            const keysRemaining = totalSignatures - res.ots.keysConsumed
-            Session.set('otsBitfield', res.ots.keys)
+            const mergedKeys = Object.assign({}, res.ots.keys)
+            const consumed = getLocallyConsumedOts(getAddress)
+            let pendingKeys = 0
+            consumed.forEach((index) => {
+              if (mergedKeys[index] !== 1) {
+                mergedKeys[index] = 1
+                pendingKeys += 1
+              }
+            })
+            const keysRemaining = Math.max(0, totalSignatures - res.ots.keysConsumed - pendingKeys)
+            let nextKey = parseInt(res.ots.nextKey, 10)
+            while (mergedKeys[nextKey] === 1 && nextKey < totalSignatures) {
+              nextKey += 1
+            }
+            Session.set('otsBitfield', mergedKeys)
             Session.set('otsKeysRemaining', keysRemaining)
-            Session.set('otsKeyEstimate', res.ots.nextKey)
+            Session.set('otsKeyEstimate', nextKey)
+          }
+          if (typeof callBack === 'function') {
+            callBack(otsError)
           }
         })
       } else if (walletType === 'ledger') {
@@ -746,8 +762,10 @@ getBalance = (getAddress, callBack) => {
 }
 
 otsIndexUsed = (otsBitfield, index) => {
-  if (otsBitfield[index] === 1) {
-    return true
+  if ((otsBitfield || {})[index] === 1) return true
+  const wallet = getXMSSDetails() || {}
+  if (wallet.walletType === 'seed' && wallet.address) {
+    return getLocallyConsumedOts(wallet.address).has(Number(index))
   }
   return false
 }
@@ -760,18 +778,41 @@ otsIndexUsed = (otsBitfield, index) => {
 // signs, that one-time key is spent and reuse discloses it, so the check has to
 // run again immediately before signing rather than only at generate time.
 //
-// Returns true when signing must be abandoned.
-otsKeyReuseBlocksSigning = (otsKey) => {
-  if (!otsIndexUsed(Session.get('otsBitfield') || {}, otsKey)) {
-    return false
+// Returns true when signing must be abandoned. Seed wallets reserve the index
+// before signing, under a lock shared by windows with the same storage origin.
+// A reservation remains consumed if the confirmation is cancelled while waiting;
+// only the user can choose another index after checking their own OTS record.
+otsKeyReuseBlocksSigning = async (otsKey) => {
+  const wallet = getXMSSDetails() || {}
+  if (wallet.walletType === 'seed') {
+    try {
+      const reserved = await localOtsReservations.reserve(
+        wallet.address,
+        otsKey,
+        () => (Session.get('otsBitfield') || {})[otsKey] === 1
+      )
+      if (reserved) {
+        if ((getXMSSDetails() || {}).address !== wallet.address) {
+          window.walletUi.showModal('#otsReservationUnavailable')
+          return true
+        }
+        markLocalOtsKeyAsConsumed(otsKey)
+        return false
+      }
+    } catch (error) {
+      console.error('Cannot safely reserve OTS Key Index:', error)
+      window.walletUi.showModal('#otsReservationUnavailable')
+      return true
+    }
+    window.walletUi.showModal('#otsKeyReuseDetected')
+    return true
   }
 
-  if ((getXMSSDetails() || {}).walletType === 'ledger') {
+  if (otsIndexUsed(Session.get('otsBitfield') || {}, otsKey)) {
     window.walletUi.showModal('#ledgerOtsKeyReuseDetected')
-  } else {
-    window.walletUi.showModal('#otsKeyReuseDetected')
+    return true
   }
-  return true
+  return false
 }
 
 // Total OTS keys the open address can ever sign with: 2^(XMSS tree height).
@@ -1143,9 +1184,17 @@ refreshTransferPage = (callback) => {
       window.walletUi.initDropdowns('select')
     })
     // Get address balance
-    getBalance(getXMSSDetails().address, function () {
-      // Load Wallet Transactions
+    getBalance(getXMSSDetails().address, function (balanceError) {
       const addressState = Session.get('address')
+      if (balanceError || !addressState || !addressState.state) {
+        Session.set('pages', [])
+        Session.set('errorLoadingTransactions', true)
+        if (typeof callback === 'function') {
+          callback(balanceError || new Error('Address state is unavailable'))
+        }
+        return
+      }
+      // Load Wallet Transactions
       const numPages = Math.ceil(addressState.state.transaction_hash_count / 10)
       const pages = []
       while (pages.length !== numPages) {
@@ -1159,7 +1208,9 @@ refreshTransferPage = (callback) => {
       Session.set('active', 1)
       Session.set('fetchedTx', false)
       loadAddressTransactions(getXMSSDetails().address, 1)
-      callback()
+      if (typeof callback === 'function') {
+        callback(null)
+      }
     })
   })
 }
@@ -1588,9 +1639,7 @@ nodeReturnedValidResponse = (request, response, type, tokenDecimals = 0) => {
         logRequestResponse(request, response)
         testOutputs = false
       }
-      if (
-        request.amounts[index] !== parseInt(response.outputs[index].amount, 10)
-      ) {
+      if (!new BigNumber(request.amounts[index]).eq(response.outputs[index].amount)) {
         console.log('Transaction Validation - Send amount mismatch')
         logRequestResponse(request, response)
         testOutputs = false

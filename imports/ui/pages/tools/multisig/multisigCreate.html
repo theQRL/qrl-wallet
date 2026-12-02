@@ -115,12 +115,13 @@
               </p>
               {{else}}
               <p>
-                The <strong>OTS (One Time Signature)</strong> Key Index in the
-                field above is estimated based on data provided by the QRL node
-                you're connected to. You should <b>never</b> re-use the same OTS
-                Key for more than 1 transaction. If you are unsure, it is safest
-                to write down all used OTS Key Indexes, and store them in a safe
-                place.
+                The <strong>OTS (One Time Signature)</strong> Key Index above is
+                the wallet's best guess, based on data from the connected QRL node
+                and keys recorded locally as signed. It may miss keys signed
+                elsewhere, and local records can be lost if wallet data is cleared.
+                <b>Never</b>
+                re-use an OTS Key. Keep a separate written record of every OTS
+                Key Index you use, and check it before signing.
               </p>
               {{/if}}
             </div>
@@ -233,7 +234,7 @@
                   <img class="transactionTypeImage" src="/img/icons/send.svg" />
                   <div class="">
                     <div class="text-lg font-semibold">
-                      MultiSig Wallet Created<br><small style="word-break: break-all; text-transform: none !important;">{{msaddress}}</small>
+                      Multisig wallet creation relayed<br><small style="word-break: break-all; text-transform: none !important;">{{msaddress}}</small>
                     </div>
                   </div>
                 </div>
@@ -315,4 +316,14 @@
                 </div>
       
               </div>
+  <div id="transactionGenFailed" class="rounded-xl border border-base-300 bg-base-100 p-4 pageSegment" role="alert" style="display: none;">
+    <h4>Multisig Creation Could Not Be Generated</h4>
+    <p>{{transactionGenerationError}}</p>
+    <button type="button" class="btn btn-primary retryMultiSigCreate">Edit and try again</button>
+  </div>
+  <div id="transactionFailed" class="rounded-xl border border-base-300 bg-base-100 p-4 pageSegment" role="alert" style="display: none;">
+    <h4>Multisig Creation Failed</h4>
+    <p>{{transactionFailed}}</p>
+    <button type="button" class="btn btn-primary retryMultiSigCreate">Edit and try again</button>
+  </div>
 </template>

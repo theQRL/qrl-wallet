@@ -64,8 +64,9 @@ Template.multisigSpend.helpers({
     return confirmation
   },
   transactionConfirmationFee() {
-    if (Session.get('transactionConfirmationResponse') === undefined) { return false }
-    const transactionConfirmationFee = Session.get('transactionConfirmationResponse').extended_transaction_unsigned.tx.fee / SHOR_PER_QUANTA
+    const response = Session.get('transactionConfirmationResponse')
+    if (!response || !response.extended_transaction_unsigned) { return false }
+    const transactionConfirmationFee = response.extended_transaction_unsigned.tx.fee / SHOR_PER_QUANTA
     return transactionConfirmationFee
   },
   transactionConfirmationAmount() {
@@ -97,6 +98,9 @@ Template.multisigSpend.helpers({
   transactionGenerationError() {
     return Session.get('transactionGenerationError')
   },
+  transactionFailed() {
+    return Session.get('transactionFailed')
+  },
 })
 
 const loadMultisigs = (a, p) => {
@@ -119,7 +123,11 @@ const loadMultisigs = (a, p) => {
       Session.set('active', p)
       const add = []
       _.each(res.multi_sig_detail, (item => {
-        add.push({ address: `Q${Buffer.from(item.address).toString('hex')}`, balance: item.balance / SHOR_PER_QUANTA })
+        add.push({
+          address: `Q${Buffer.from(item.address).toString('hex')}`,
+          balance: new BigNumber(item.balance).dividedBy(SHOR_PER_QUANTA).toString(),
+          balanceShor: String(item.balance),
+        })
       }))
       Session.set('multiSigAddresses', add)
       Session.set('loadingmultiSigAddresses', false)
@@ -188,10 +196,14 @@ function checkResult(thisTxId, failureCount) {
         $('.loading').hide()
         $('#loadingHeader').hide()
       }
-    } else {
-      // Poll again
+    } else if (failureCount < POLL_MAX_CHECKS) {
       // eslint-disable-next-line no-use-before-define
-      setTimeout(() => { pollTransaction(thisTxId) }, POLL_TXN_RATE)
+      setTimeout(() => { pollTransaction(thisTxId, false, failureCount + 1) }, POLL_TXN_RATE)
+    } else {
+      Session.set('txstatus', 'Not confirmed after 10 minutes. Check the explorer before taking further action.')
+      Session.set('transactionConfirmed', 'false')
+      $('.loading').hide()
+      $('#loadingHeader').hide()
     }
   } catch (err) {
     // Most likely is that the mempool is not replying the transaction.
@@ -268,7 +280,7 @@ function generateTransaction() {
   const pubKey = hexToBytes(getXMSSDetails().pk)
   const sendTo = document.getElementsByName('to[]')
   const sendAmounts = document.getElementsByName('amounts[]')
-  const expiryBlock = parseInt(document.getElementById('expiry').value, 10)
+  const expiryBlock = Number(document.getElementById('expiry').value)
   const msFrom = anyAddressToRawAddress(Session.get('multisigTransferFromAddress'))
   // Fail if OTS Key reuse is detected. Signing twice with the same index
   // discloses the XMSS one-time key, so this must gate every signing action.
@@ -288,10 +300,14 @@ function generateTransaction() {
 
   const validAddresses = []
   _.each(sendTo, (item) => {
-    const isValid = qrlAddressValdidator.hexString(item.value)
-    if (isValid.result) {
-      console.log(item.value + 'is a valid QRL address')
-      validAddresses.push(item.value.toLowerCase())
+    try {
+      const rawAddress = anyAddressToRawAddress(item.value.trim())
+      const hexAddress = helpers.rawAddressToHexAddress(rawAddress)
+      if (qrlAddressValdidator.hexString(hexAddress).result) {
+        validAddresses.push(hexAddress.toLowerCase())
+      }
+    } catch (error) {
+      // An invalid address is reported below with the other form errors.
     }
   })
   if (validAddresses.length === sendTo.length) {
@@ -312,13 +328,21 @@ function generateTransaction() {
   let sumOfOutputs = new BigNumber(0)
   for (let i = 0; i < sendAmounts.length; i += 1) {
     const convertAmountToBigNumber = new BigNumber(sendAmounts[i].value)
-    const thisAmount = convertAmountToBigNumber.times(SHOR_PER_QUANTA).toNumber()
-    thisAmounts.push(thisAmount)
-    sumOfOutputs = sumOfOutputs.plus(convertAmountToBigNumber.times(SHOR_PER_QUANTA))
+    const thisAmount = convertAmountToBigNumber.times(SHOR_PER_QUANTA)
+    if (!thisAmount.isFinite() || !thisAmount.isInteger() || thisAmount.lte(0)) {
+      Session.set('transactionGenerationError', 'Each recipient amount must be greater than zero and have at most nine decimal places.')
+      $('#transactionGenFailed').show()
+      $('#transferForm').hide()
+      return
+    }
+    thisAmounts.push(thisAmount.toFixed(0))
+    sumOfOutputs = sumOfOutputs.plus(thisAmount)
   }
 
   // check enough balance for fee
-  if (txnFee > Session.get('transferFromBalance')) {
+  const fee = new BigNumber(txnFee)
+  const signerBalance = new BigNumber(Session.get('transferFromBalance'))
+  if (!fee.isFinite() || !signerBalance.isFinite() || fee.gt(signerBalance)) {
     console.log('Insufficient balance in wallet for transaction fee')
     $('#checkWeightsModal .message .header').text('There\'s a problem')
     $('#checkWeightsModal p').text('Insufficient balance in wallet for transaction fee')
@@ -327,14 +351,23 @@ function generateTransaction() {
   }
 
   // check enough balance in multisig for the outputs
-  const totalOutputs = sumOfOutputs.toNumber()
-  const totalBalance = new BigNumber(Session.get('multisigTransferFromBalance')).times(SHOR_PER_QUANTA).toNumber()
+  const totalOutputs = sumOfOutputs
+  const totalBalance = new BigNumber(Session.get('multisigTransferFromBalanceShor') || 0)
   console.log('checking if ' + sumOfOutputs + ' is going to be bigger than ' + totalBalance)
-  if (totalOutputs > totalBalance) {
+  if (totalOutputs.gt(totalBalance)) {
     console.log('Insufficient balance in multisig wallet for the outputs listed')
     $('#checkWeightsModal .message .header').text('There\'s a problem')
     $('#checkWeightsModal p').text('There are not enough funds in the multisig wallet for this transaction')
     window.walletUi.showModal('#checkWeightsModal')
+    return
+  }
+
+  const knownHeight = Number(Session.get('lastBlockHeight'))
+  if (!Number.isSafeInteger(expiryBlock) || expiryBlock <= 0
+      || (Number.isSafeInteger(knownHeight) && expiryBlock <= knownHeight)) {
+    Session.set('transactionGenerationError', 'Enter a future expiry block number.')
+    $('#transactionGenFailed').show()
+    $('#transferForm').hide()
     return
   }
 
@@ -349,8 +382,7 @@ function generateTransaction() {
   // todo: should check expiry block for sanity
 
   // Calculate txn fee
-  const convertFeeToBigNumber = new BigNumber(txnFee)
-  const thisTxnFee = convertFeeToBigNumber.times(SHOR_PER_QUANTA).toNumber()
+  const thisTxnFee = fee.times(SHOR_PER_QUANTA).toNumber()
 
   // Construct request
   const request = {
@@ -364,15 +396,24 @@ function generateTransaction() {
     network: selectedNetwork(),
   }
   wrapMeteorCall('spendMultiSig', request, (err, res) => {
-    if (err) {
-      console.log('Error with spendMultisig', err)
-      Session.set('transactionGenerationError', err.reason)
+    if (err || !res || res.error) {
+      Session.set('transactionGenerationError', (res && res.error)
+        || (err && (err.reason || err.message)) || 'The node returned no transaction')
       $('#transactionGenFailed').show()
       $('#transferForm').hide()
     } else {
+      const unsigned = res.response && res.response.extended_transaction_unsigned
+      const spendTx = unsigned && unsigned.tx && unsigned.tx.multi_sig_spend
+      if (!unsigned || !unsigned.addr_from || !spendTx
+          || !Array.isArray(spendTx.addrs_to) || !Array.isArray(spendTx.amounts)
+          || spendTx.addrs_to.length !== spendTx.amounts.length) {
+        $('#generating').hide()
+        window.walletUi.showModal('#invalidNodeResponse')
+        return
+      }
       console.log('Result from spendMultisig', res)
       const confirmationOutputs = []
-      let totalTransferAmount = 0
+      let totalTransferAmount = new BigNumber(0)
       const resAddrsTo = res.response.extended_transaction_unsigned.tx.multi_sig_spend.addrs_to
       const resAmounts = res.response.extended_transaction_unsigned.tx.multi_sig_spend.amounts
       const resExpiry = res.response.extended_transaction_unsigned.tx.multi_sig_spend.expiry_block_number
@@ -386,7 +427,7 @@ function generateTransaction() {
           amount: resAmounts[i],
         }
         confirmationOutputs.push(thisOutput)
-        totalTransferAmount += resAmounts[i]
+        totalTransferAmount = totalTransferAmount.plus(resAmounts[i])
       }
 
       const confirmation = {
@@ -401,9 +442,10 @@ function generateTransaction() {
         otsKey,
       }
 
-      if (nodeReturnedValidResponse(request, confirmation, 'multiSigSpend')) {
+      if (nodeReturnedValidResponse(request, confirmation, 'multiSigSpend')
+          && new BigNumber(unsigned.tx.fee).eq(request.fee)) {
         Session.set('transactionConfirmation', confirmation)
-        Session.set('transactionConfirmationAmount', (totalTransferAmount / SHOR_PER_QUANTA))
+        Session.set('transactionConfirmationAmount', totalTransferAmount.dividedBy(SHOR_PER_QUANTA).toString())
         Session.set('transactionConfirmationFee', confirmation.fee)
         Session.set('transactionConfirmationResponse', res.response)
 
@@ -420,74 +462,55 @@ function generateTransaction() {
   })
 }
 
+function multiSigSpendHashableBytes(tx) {
+  const spend = tx.extended_transaction_unsigned.tx.multi_sig_spend
+  let bytes = concatenateTypedArrays(
+    Uint8Array,
+    toBigendianUint64BytesUnsigned(tx.extended_transaction_unsigned.tx.fee),
+    spend.multi_sig_address,
+    toBigendianUint64BytesUnsigned(spend.expiry_block_number)
+  )
+  for (let i = 0; i < spend.addrs_to.length; i += 1) {
+    bytes = concatenateTypedArrays(
+      Uint8Array,
+      bytes,
+      spend.addrs_to[i],
+      toBigendianUint64BytesUnsigned(spend.amounts[i])
+    )
+  }
+  return toUint8Vector(bytes)
+}
+
 // TODO: port this function
-function confirmTransaction() {
-  const tx = Session.get('transactionConfirmationResponse')
+async function confirmTransaction() {
+  const operation = beginOtsSigningOperation('transactionConfirmation', 'transactionConfirmationResponse')
+  if (!operation) {
+    enableSendButton()
+    return
+  }
+  const { transaction: tx, otsKey } = operation
 
   // Set OTS Key Index for seed wallets
   if (getXMSSDetails().walletType === 'seed') {
     // Re-check reuse at the point of signing, not only at generate time: the
     // user may have sat on this screen while that index was consumed
     // elsewhere. Once the key signs, reuse discloses it.
-    if (otsKeyReuseBlocksSigning(parseInt(Session.get('transactionConfirmation').otsKey, 10))) {
+    if (await otsKeyReuseBlocksSigning(otsKey)) {
       $('#relaying').hide()
+      enableSendButton()
+      return
+    }
+    // Keep the reserved index consumed even if this confirmation was cancelled.
+    if (!otsSigningOperationStillCurrent(operation)) {
+      $('#relaying').hide()
+      enableSendButton()
       return
     }
 
-    XMSS_OBJECT.setIndex(parseInt(Session.get('transactionConfirmation').otsKey, 10))
+    XMSS_OBJECT.setIndex(otsKey)
   }
 
-  let concatenatedArrays = concatenateTypedArrays(
-    Uint8Array,
-    // concatenatedArrays,
-    toBigendianUint64BytesUnsigned(tx.extended_transaction_unsigned.tx.fee) // eslint-disable-line
-  )
-
-  console.log('starting with concat: ', concatenatedArrays)
-
-  concatenatedArrays = concatenateTypedArrays(Uint8Array, concatenatedArrays, tx.extended_transaction_unsigned.tx.multi_sig_spend.multi_sig_address)
-
-  console.log('after multi_sig_address added: ', concatenatedArrays)
-
-  // add expiry_block_number
-  concatenatedArrays = concatenateTypedArrays(Uint8Array, concatenatedArrays, toBigendianUint64BytesUnsigned(tx.extended_transaction_unsigned.tx.multi_sig_spend.expiry_block_number))
-  console.log('after expiry added', concatenatedArrays)
-
-  // Now append all recipient (outputs) to concatenatedArrays
-  const addrsToRaw = tx.extended_transaction_unsigned.tx.multi_sig_spend.addrs_to
-  const amountsRaw = tx.extended_transaction_unsigned.tx.multi_sig_spend.amounts
-  const destAddr = []
-  const destAmount = []
-  for (let i = 0; i < addrsToRaw.length; i += 1) {
-    // Add address
-    console.log('about to concatenate...', concatenatedArrays, addrsToRaw[i])
-
-    concatenatedArrays = concatenateTypedArrays(
-      Uint8Array,
-      concatenatedArrays,
-      addrsToRaw[i] // eslint-disable-line
-    )
-
-    console.log('about to concatenate...', concatenatedArrays, toBigendianUint64BytesUnsigned(amountsRaw[i]))
-    concatenatedArrays = concatenateTypedArrays(
-      Uint8Array,
-      concatenatedArrays,
-      toBigendianUint64BytesUnsigned(amountsRaw[i]) // eslint-disable-line
-    )
-
-    // Add to array for Ledger Transactions
-    destAddr.push(Buffer.from(addrsToRaw[i]))
-    destAmount.push(toBigendianUint64BytesUnsigned(amountsRaw[i], true))
-  }
-
-  console.log('Final concatonated arrays:')
-  console.log(concatenatedArrays)
-
-  // Convert Uint8Array to VectorUChar
-  const hashableBytes = toUint8Vector(concatenatedArrays)
-  console.log('hashableBytes:', hashableBytes)
-  // Create sha256 sum of concatenatedarray
-  const shaSum = QRLLIB.sha2_256(hashableBytes)
+  const shaSum = QRLLIB.sha2_256(multiSigSpendHashableBytes(tx))
   console.log('shaSum:', QRLLIB.bin2hstr(shaSum))
   // Sign the transaction and relay into network.
   if (getXMSSDetails().walletType === 'seed') {
@@ -495,6 +518,7 @@ function confirmTransaction() {
     $('#relaying').show()
 
     tx.extended_transaction_unsigned.tx.signature = binaryToBytes(XMSS_OBJECT.sign(shaSum))
+    markLocalOtsKeyAsConsumed(otsKey)
 
     // Calculate transaction hash
     const txnHashConcat = concatenateTypedArrays(
@@ -507,6 +531,7 @@ function confirmTransaction() {
     const txnHashableBytes = toUint8Vector(txnHashConcat)
 
     const txnHash = QRLLIB.bin2hstr(QRLLIB.sha2_256(txnHashableBytes))
+    tx.extended_transaction_unsigned.tx.transaction_hash = hexToBytes(txnHash)
 
     console.log('Txn Hash: ', txnHash)
 
@@ -515,7 +540,8 @@ function confirmTransaction() {
 
     wrapMeteorCall('confirmMultiSigSpend', tx, (err, res) => {
       if (err || !res || res.error) {
-        $('#transactionConfirmation').hide()
+        $('#relaying').hide()
+        $('#confirmTransactionArea').hide()
         $('#transactionFailed').show()
 
         const errorMessage = (res && res.error)
@@ -558,6 +584,9 @@ function cancelTransaction() {
   $('#confirmTransactionArea').hide()
   enableSendButton()
   $('#transactionResultArea').hide()
+  $('#transactionFailed').hide()
+  $('#transactionGenFailed').hide()
+  $('#transferForm').show()
 }
 
 // Function to initialise form validation
@@ -640,10 +669,16 @@ function initialiseFormValidation() {
 
 Template.multisigSpend.events({
   'click #changeAddress': () => {
+    if (Session.get('transactionConfirmationResponse')) {
+      cancelTransaction()
+    }
     Session.set('multisigTransferFromAddressSet', false)
     // call api to get addresses
     loadMultisigs(getXMSSDetails().address, 1)
     window.walletUi.showModal('#chooseSpendAddress')
+  },
+  'click .retryMultiSigSpend': () => {
+    cancelTransaction()
   },
   'click #addTransferRecipient': (event) => {
     event.preventDefault()
@@ -691,6 +726,11 @@ Template.multisigSpend.events({
   'click #generateTransaction': (event) => {
     event.preventDefault()
     event.stopPropagation()
+    if (getXMSSDetails().walletType === 'ledger') {
+      Session.set('transactionGenerationError', 'Multisig transactions are not supported with Ledger in this wallet.')
+      $('#transactionGenFailed').show()
+      return
+    }
     // The fields live in #generateTransactionArea rather than a <form>, and on
     // the spend/vote pages that container only renders once a multisig address
     // has been chosen - so bind here, where it is guaranteed to exist. This
@@ -753,6 +793,7 @@ Template.msTable.events({
     const b = event.currentTarget.cells[1].textContent.trim()
     Session.set('multisigTransferFromAddress', a)
     Session.set('multisigTransferFromBalance', b)
+    Session.set('multisigTransferFromBalanceShor', event.currentTarget.getAttribute('data-balance-shor'))
     Session.set('multisigTransferFromAddressSet', true)
     estimateExpiry(true) // estimate expiry getting a fresh block height
     window.walletUi.hideModal('#chooseSpendAddress')

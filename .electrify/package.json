@@ -2,7 +2,7 @@
   "name": "QRLWallet",
   "productName": "QRLWallet",
   "projectName": "qrl-wallet",
-  "version": "1.9.3",
+  "version": "1.9.4",
   "desktopName": "QRLWallet.desktop",
   "main": "index.js",
   "dependencies": {
