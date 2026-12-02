@@ -92,10 +92,10 @@ Template.appAddTokens.events({
       query: Buffer.from(hash, 'hex'),
       network: selectedNetwork(),
     }, (err, res) => {
+      Session.set('tokenHashLoading', false)
       if (!document.contains(input) || Session.get('address')?.state?.address !== address) {
         return
       }
-      Session.set('tokenHashLoading', false)
       const tx = res && res.transaction && res.transaction.tx
       if (err || !tx) {
         Session.set('tokenHashError', 'Could not load that transaction from the connected node.')
@@ -115,7 +115,9 @@ Template.appAddTokens.events({
         balance: held ? held.balance : 0,
       }
       addToken(token, address)
-      input.value = ''
+      if (input.value.trim().replace(/^0x/i, '').toLowerCase() === hash) {
+        input.value = ''
+      }
     })
   },
   'click .removeClick': function (event) {

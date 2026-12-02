@@ -17,6 +17,10 @@ async function confirmTokenCreation() {
   // Re-check reuse at the point of signing, not only at generate time: the
   // user may have sat on this screen while that index was consumed
   // elsewhere. Once the key signs, reuse discloses it.
+  if (!otsSigningOperationStillCurrent(operation)) {
+    $('#relaying').hide()
+    return
+  }
   if (await otsKeyReuseBlocksSigning(otsKey)) {
     $('#relaying').hide()
     return
