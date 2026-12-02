@@ -78,6 +78,7 @@ async function confirmTokenCreation() {
   const txnHashableBytes = toUint8Vector(txnHashConcat)
 
   const txnHash = QRLLIB.bin2hstr(QRLLIB.sha2_256(txnHashableBytes))
+  tx.extended_transaction_unsigned.tx.transaction_hash = hexToBytes(txnHash)
 
   console.log('Txn Hash: ', txnHash)
 
