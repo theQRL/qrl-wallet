@@ -462,6 +462,25 @@ function generateTransaction() {
   })
 }
 
+function multiSigSpendHashableBytes(tx) {
+  const spend = tx.extended_transaction_unsigned.tx.multi_sig_spend
+  let bytes = concatenateTypedArrays(
+    Uint8Array,
+    toBigendianUint64BytesUnsigned(tx.extended_transaction_unsigned.tx.fee),
+    spend.multi_sig_address,
+    toBigendianUint64BytesUnsigned(spend.expiry_block_number)
+  )
+  for (let i = 0; i < spend.addrs_to.length; i += 1) {
+    bytes = concatenateTypedArrays(
+      Uint8Array,
+      bytes,
+      spend.addrs_to[i],
+      toBigendianUint64BytesUnsigned(spend.amounts[i])
+    )
+  }
+  return toUint8Vector(bytes)
+}
+
 // TODO: port this function
 async function confirmTransaction() {
   const operation = beginOtsSigningOperation('transactionConfirmation', 'transactionConfirmationResponse')
@@ -491,57 +510,7 @@ async function confirmTransaction() {
     XMSS_OBJECT.setIndex(otsKey)
   }
 
-  let concatenatedArrays = concatenateTypedArrays(
-    Uint8Array,
-    // concatenatedArrays,
-    toBigendianUint64BytesUnsigned(tx.extended_transaction_unsigned.tx.fee) // eslint-disable-line
-  )
-
-  console.log('starting with concat: ', concatenatedArrays)
-
-  concatenatedArrays = concatenateTypedArrays(Uint8Array, concatenatedArrays, tx.extended_transaction_unsigned.tx.multi_sig_spend.multi_sig_address)
-
-  console.log('after multi_sig_address added: ', concatenatedArrays)
-
-  // add expiry_block_number
-  concatenatedArrays = concatenateTypedArrays(Uint8Array, concatenatedArrays, toBigendianUint64BytesUnsigned(tx.extended_transaction_unsigned.tx.multi_sig_spend.expiry_block_number))
-  console.log('after expiry added', concatenatedArrays)
-
-  // Now append all recipient (outputs) to concatenatedArrays
-  const addrsToRaw = tx.extended_transaction_unsigned.tx.multi_sig_spend.addrs_to
-  const amountsRaw = tx.extended_transaction_unsigned.tx.multi_sig_spend.amounts
-  const destAddr = []
-  const destAmount = []
-  for (let i = 0; i < addrsToRaw.length; i += 1) {
-    // Add address
-    console.log('about to concatenate...', concatenatedArrays, addrsToRaw[i])
-
-    concatenatedArrays = concatenateTypedArrays(
-      Uint8Array,
-      concatenatedArrays,
-      addrsToRaw[i] // eslint-disable-line
-    )
-
-    console.log('about to concatenate...', concatenatedArrays, toBigendianUint64BytesUnsigned(amountsRaw[i]))
-    concatenatedArrays = concatenateTypedArrays(
-      Uint8Array,
-      concatenatedArrays,
-      toBigendianUint64BytesUnsigned(amountsRaw[i]) // eslint-disable-line
-    )
-
-    // Add to array for Ledger Transactions
-    destAddr.push(Buffer.from(addrsToRaw[i]))
-    destAmount.push(toBigendianUint64BytesUnsigned(amountsRaw[i], true))
-  }
-
-  console.log('Final concatonated arrays:')
-  console.log(concatenatedArrays)
-
-  // Convert Uint8Array to VectorUChar
-  const hashableBytes = toUint8Vector(concatenatedArrays)
-  console.log('hashableBytes:', hashableBytes)
-  // Create sha256 sum of concatenatedarray
-  const shaSum = QRLLIB.sha2_256(hashableBytes)
+  const shaSum = QRLLIB.sha2_256(multiSigSpendHashableBytes(tx))
   console.log('shaSum:', QRLLIB.bin2hstr(shaSum))
   // Sign the transaction and relay into network.
   if (getXMSSDetails().walletType === 'seed') {

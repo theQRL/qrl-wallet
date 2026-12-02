@@ -684,6 +684,25 @@ function sendTokensTxnCreate(tokenHash, decimals) {
   })
 }
 
+function tokenTransferHashableBytes(tx) {
+  let bytes = concatenateTypedArrays(
+    Uint8Array,
+    toBigendianUint64BytesUnsigned(tx.extended_transaction_unsigned.tx.fee),
+    tx.extended_transaction_unsigned.tx.transfer_token.token_txhash
+  )
+  const addresses = tx.extended_transaction_unsigned.tx.transfer_token.addrs_to
+  const amounts = tx.extended_transaction_unsigned.tx.transfer_token.amounts
+  for (let i = 0; i < addresses.length; i += 1) {
+    bytes = concatenateTypedArrays(
+      Uint8Array,
+      bytes,
+      addresses[i],
+      toBigendianUint64BytesUnsigned(amounts[i])
+    )
+  }
+  return toUint8Vector(bytes)
+}
+
 async function confirmTokenTransfer() {
   // No Token Support for Ledger Nano
   if (getXMSSDetails().walletType === 'ledger') {
@@ -721,37 +740,7 @@ async function confirmTokenTransfer() {
     XMSS_OBJECT.setIndex(otsKey)
   }
 
-  // Concatenate Uint8Arrays
-  let concatenatedArrays = concatenateTypedArrays(
-    Uint8Array,
-    toBigendianUint64BytesUnsigned(tx.extended_transaction_unsigned.tx.fee),
-    tx.extended_transaction_unsigned.tx.transfer_token.token_txhash // eslint-disable-line
-  )
-
-  // Now append all recipient (outputs) to concatenatedArrays
-  const addrsToRaw = tx.extended_transaction_unsigned.tx.transfer_token.addrs_to
-  const amountsRaw = tx.extended_transaction_unsigned.tx.transfer_token.amounts
-  for (let i = 0; i < addrsToRaw.length; i += 1) {
-    // Add address
-    concatenatedArrays = concatenateTypedArrays(
-      Uint8Array,
-      concatenatedArrays,
-      addrsToRaw[i] // eslint-disable-line
-    )
-
-    // Add amount
-    concatenatedArrays = concatenateTypedArrays(
-      Uint8Array,
-      concatenatedArrays,
-      toBigendianUint64BytesUnsigned(amountsRaw[i]) // eslint-disable-line
-    )
-  }
-
-  // Convert Uint8Array to VectorUChar
-  const hashableBytes = toUint8Vector(concatenatedArrays)
-
-  // Create sha256 sum of concatenatedarray
-  const shaSum = QRLLIB.sha2_256(hashableBytes)
+  const shaSum = QRLLIB.sha2_256(tokenTransferHashableBytes(tx))
 
   // Sign the transaction and relay into network.
   if (getXMSSDetails().walletType === 'seed') {

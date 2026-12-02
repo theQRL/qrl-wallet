@@ -8,6 +8,21 @@ export function toHexString(value) {
   }
 }
 
+function getSubmissionError(code, description) {
+  const submitted = code === 'SUBMITTED' || code === 3 || code === '3'
+  if (!submitted) {
+    const status = code === undefined || code === null ? 'missing status' : String(code)
+    return description
+      ? `Node rejected transaction (${status}): ${description}`
+      : `Node rejected transaction (${status})`
+  }
+
+  if (description && description.toLowerCase() !== 'no error') {
+    return `Node rejected transaction: ${description}`
+  }
+  return null
+}
+
 export function getPushTransactionError(response, expectedHash) {
   if (!response || typeof response !== 'object') {
     return 'Empty pushTransaction response'
@@ -19,18 +34,8 @@ export function getPushTransactionError(response, expectedHash) {
   const description = String(
     response.error_description || response.errorDescription || ''
   ).trim()
-  const submitted = code === 'SUBMITTED' || code === 3 || code === '3'
-
-  if (!submitted) {
-    const status = code === undefined || code === null ? 'missing status' : String(code)
-    return description
-      ? `Node rejected transaction (${status}): ${description}`
-      : `Node rejected transaction (${status})`
-  }
-
-  if (description && description.toLowerCase() !== 'no error') {
-    return `Node rejected transaction: ${description}`
-  }
+  const submissionError = getSubmissionError(code, description)
+  if (submissionError) return submissionError
 
   const txHash = toHexString(response.tx_hash)
   if (!txHash) return 'Missing tx hash in pushTransaction response'

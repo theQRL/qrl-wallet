@@ -497,6 +497,18 @@ function confirmTransaction() {
   })
 }
 
+function multiSigVoteHashableBytes(tx) {
+  const vote = tx.extended_transaction_unsigned.tx.multi_sig_vote
+  const unvote = new Uint8Array([vote.unvote === true ? 1 : 0])
+  const bytes = concatenateTypedArrays(
+    Uint8Array,
+    toBigendianUint64BytesUnsigned(tx.extended_transaction_unsigned.tx.fee),
+    vote.shared_key,
+    unvote
+  )
+  return toUint8Vector(bytes)
+}
+
 async function signAndRelayVote(operation) {
   if (!otsSigningOperationStillCurrent(operation)) {
     $('#relaying').hide()
@@ -524,34 +536,7 @@ async function signAndRelayVote(operation) {
     XMSS_OBJECT.setIndex(otsKey)
   }
 
-  let concatenatedArrays = concatenateTypedArrays(
-    Uint8Array,
-    // concatenatedArrays,
-    toBigendianUint64BytesUnsigned(tx.extended_transaction_unsigned.tx.fee) // eslint-disable-line
-  )
-
-  console.log('starting with concat: ', concatenatedArrays)
-
-  concatenatedArrays = concatenateTypedArrays(Uint8Array, concatenatedArrays, tx.extended_transaction_unsigned.tx.multi_sig_vote.shared_key)
-
-  console.log('after shared_key added: ', concatenatedArrays)
-
-  // add unvote flag
-  const unvote = new Uint8Array(1)
-
-  if (tx.extended_transaction_unsigned.tx.multi_sig_vote.unvote === true) {
-    unvote[0] = 1
-  } else {
-    unvote[0] = 0
-  }
-  concatenatedArrays = concatenateTypedArrays(Uint8Array, concatenatedArrays, unvote)
-  console.log('after unvote added', concatenatedArrays)
-
-  // Convert Uint8Array to VectorUChar
-  const hashableBytes = toUint8Vector(concatenatedArrays)
-  console.log('hashableBytes:', hashableBytes)
-  // Create sha256 sum of concatenatedarray
-  const shaSum = QRLLIB.sha2_256(hashableBytes)
+  const shaSum = QRLLIB.sha2_256(multiSigVoteHashableBytes(tx))
   console.log('shaSum:', QRLLIB.bin2hstr(shaSum))
   // Sign the transaction and relay into network.
   if (getXMSSDetails().walletType === 'seed') {

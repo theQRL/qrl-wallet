@@ -6,6 +6,28 @@ import helpers from '@theqrl/explorer-helpers'
 import qrlNft from '@theqrl/nft-providers'
 import _ from 'underscore'
 
+function tokenCreationHashableBytes(tx) {
+  let bytes = concatenateTypedArrays(
+    Uint8Array,
+    toBigendianUint64BytesUnsigned(tx.extended_transaction_unsigned.tx.fee),
+    tx.extended_transaction_unsigned.tx.token.symbol,
+    tx.extended_transaction_unsigned.tx.token.name,
+    tx.extended_transaction_unsigned.tx.token.owner,
+    toBigendianUint64BytesUnsigned(tx.extended_transaction_unsigned.tx.token.decimals)
+  )
+
+  const initialBalances = tx.extended_transaction_unsigned.tx.token.initial_balances
+  for (let i = 0; i < initialBalances.length; i += 1) {
+    bytes = concatenateTypedArrays(
+      Uint8Array,
+      bytes,
+      initialBalances[i].address,
+      toBigendianUint64BytesUnsigned(initialBalances[i].amount)
+    )
+  }
+  return toUint8Vector(bytes)
+}
+
 async function confirmTokenCreation() {
   const operation = beginOtsSigningOperation('tokenCreationConfirmation', 'tokenCreationConfirmationResponse')
   if (!operation) {
@@ -33,40 +55,7 @@ async function confirmTokenCreation() {
   // Set OTS Key Index in XMSS object
   XMSS_OBJECT.setIndex(otsKey)
 
-  // Concatenate Uint8Arrays
-  let tmptxnhash = concatenateTypedArrays(
-    Uint8Array,
-    // tx.extended_transaction_unsigned.addr_from,
-    toBigendianUint64BytesUnsigned(tx.extended_transaction_unsigned.tx.fee),
-    tx.extended_transaction_unsigned.tx.token.symbol,
-    tx.extended_transaction_unsigned.tx.token.name,
-    tx.extended_transaction_unsigned.tx.token.owner,
-    toBigendianUint64BytesUnsigned(tx.extended_transaction_unsigned.tx.token.decimals) // eslint-disable-line
-  )
-
-  // Now append initial balances tmptxnhash
-  const tokenHoldersRaw = tx.extended_transaction_unsigned.tx.token.initial_balances
-  for (let i = 0; i < tokenHoldersRaw.length; i += 1) {
-    // Add address
-    tmptxnhash = concatenateTypedArrays(
-      Uint8Array,
-      tmptxnhash,
-      tokenHoldersRaw[i].address // eslint-disable-line
-    )
-
-    // Add amount
-    tmptxnhash = concatenateTypedArrays(
-      Uint8Array,
-      tmptxnhash,
-      toBigendianUint64BytesUnsigned(tokenHoldersRaw[i].amount) // eslint-disable-line
-    )
-  }
-
-  // Convert Uint8Array to VectorUChar
-  const hashableBytes = toUint8Vector(tmptxnhash)
-
-  // Create sha256 sum of hashableBytes
-  const shaSum = QRLLIB.sha2_256(hashableBytes)
+  const shaSum = QRLLIB.sha2_256(tokenCreationHashableBytes(tx))
 
   // Sign the sha sum
   tx.extended_transaction_unsigned.tx.signature = binaryToBytes(XMSS_OBJECT.sign(shaSum))
