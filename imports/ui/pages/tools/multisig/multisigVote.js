@@ -490,7 +490,7 @@ function confirmTransaction() {
           showVoteFailure('This multisig spend has expired. Your vote was not signed or sent.')
         } else {
           // eslint-disable-next-line no-use-before-define
-          signAndRelayVote(operation)
+          signAndRelayVote(operation, stillCurrent)
         }
       })
     }
@@ -509,8 +509,8 @@ function multiSigVoteHashableBytes(tx) {
   return toUint8Vector(bytes)
 }
 
-async function signAndRelayVote(operation) {
-  if (!otsSigningOperationStillCurrent(operation)) {
+async function signAndRelayVote(operation, stillCurrent) {
+  if (!stillCurrent()) {
     $('#relaying').hide()
     enableSendButton()
     return
@@ -527,7 +527,7 @@ async function signAndRelayVote(operation) {
       return
     }
     // Keep the reserved index consumed even if this confirmation was cancelled.
-    if (!otsSigningOperationStillCurrent(operation)) {
+    if (!stillCurrent()) {
       $('#relaying').hide()
       enableSendButton()
       return

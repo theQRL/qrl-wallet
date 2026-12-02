@@ -92,8 +92,9 @@ Template.appAddTokens.events({
       query: Buffer.from(hash, 'hex'),
       network: selectedNetwork(),
     }, (err, res) => {
+      if (!document.contains(input)) return
       Session.set('tokenHashLoading', false)
-      if (!document.contains(input) || Session.get('address')?.state?.address !== address) {
+      if (Session.get('address')?.state?.address !== address) {
         return
       }
       const tx = res && res.transaction && res.transaction.tx
