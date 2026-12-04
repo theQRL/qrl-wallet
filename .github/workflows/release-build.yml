@@ -30,12 +30,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # GitHub retired the macos-14 images on 2 November 2026. macos-15 is
-          # also an arm64 runner, so the x64 app is cross-packaged as before.
-          - runner: macos-15
+          # The x64 leg must run on an Intel host: electrify bundles the host's
+          # node binary and native modules (node-hid), so packaging x64 on an
+          # arm64 runner ships arm64 binaries that Intel Macs can't launch (#591).
+          # macos-15-intel retires 29 Nov 2027; macos-26-intel is the newer image.
+          - runner: macos-26-intel
             platform: darwin
             arch: x64
             artifact_name: qrlwallet-release-darwin-x64
+          # GitHub retired the macos-14 images on 2 November 2026.
           - runner: macos-15
             platform: darwin
             arch: arm64
