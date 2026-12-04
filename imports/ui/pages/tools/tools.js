@@ -18,6 +18,7 @@ const TOOLS = [
     description: 'Notarise a document on the QRL.',
     category: 'identity',
     badge: 'Identity',
+    ledgerIncompatible: true,
   },
   {
     href: '/tools/message/create',
@@ -25,6 +26,7 @@ const TOOLS = [
     description: 'Save a message on the QRL.',
     category: 'identity',
     badge: 'Identity',
+    ledgerIncompatible: true,
   },
   {
     href: '/tools/xmssindex/update',
@@ -48,6 +50,7 @@ const TOOLS = [
     description: 'Add or remove a Keybase ID for your address.',
     category: 'identity',
     badge: 'Identity',
+    ledgerIncompatible: true,
   },
   {
     href: '/tools/multisig',

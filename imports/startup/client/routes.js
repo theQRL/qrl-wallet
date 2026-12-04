@@ -104,6 +104,9 @@ FlowRouter.route('/reloadTransfer', {
   },
 })
 
+// The Ledger QRL app signs transfers only, so the message-based tools are closed to Ledger wallets
+const ledgerCannotSignMessages = () => (Session.get('walletStatus') || {}).walletType === 'ledger'
+
 // Tools
 FlowRouter.route('/tools', {
   name: 'App.tools',
@@ -116,6 +119,7 @@ FlowRouter.route('/tools/message/create', {
   name: 'App.messageCreate',
   action() {
     if (Session.get('walletStatus').unlocked === false) { return FlowRouter.go('/open') }
+    if (ledgerCannotSignMessages()) { return FlowRouter.go('/tools') }
     BlazeLayout.render('appBody', { main: 'appMessageCreate' })
   },
 })
@@ -151,6 +155,7 @@ FlowRouter.route('/tools/keybase', {
   name: 'App.keybaseCreate',
   action() {
     if (Session.get('walletStatus').unlocked === false) { return FlowRouter.go('/open') }
+    if (ledgerCannotSignMessages()) { return FlowRouter.go('/tools') }
     BlazeLayout.render('appBody', { main: 'appKeybaseCreate' })
   },
 })
@@ -158,6 +163,7 @@ FlowRouter.route('/tools/keybase/confirm', {
   name: 'App.keybaseConfirm',
   action() {
     if (Session.get('walletStatus').unlocked === false) { return FlowRouter.go('/open') }
+    if (ledgerCannotSignMessages()) { return FlowRouter.go('/tools') }
     BlazeLayout.render('appBody', { main: 'appKeybaseConfirm' })
   },
 })
@@ -172,6 +178,7 @@ FlowRouter.route('/tools/github', {
   name: 'App.githubCreate',
   action() {
     if (Session.get('walletStatus').unlocked === false) { return FlowRouter.go('/open') }
+    if (ledgerCannotSignMessages()) { return FlowRouter.go('/tools') }
     BlazeLayout.render('appBody', { main: 'appGithubCreate' })
   },
 })
@@ -179,6 +186,7 @@ FlowRouter.route('/tools/github/confirm', {
   name: 'App.githubConfirm',
   action() {
     if (Session.get('walletStatus').unlocked === false) { return FlowRouter.go('/open') }
+    if (ledgerCannotSignMessages()) { return FlowRouter.go('/tools') }
     BlazeLayout.render('appBody', { main: 'appGithubConfirm' })
   },
 })
@@ -193,6 +201,7 @@ FlowRouter.route('/tools/message/confirm', {
   name: 'App.messageConfirm',
   action() {
     if (Session.get('walletStatus').unlocked === false) { return FlowRouter.go('/open') }
+    if (ledgerCannotSignMessages()) { return FlowRouter.go('/tools') }
     BlazeLayout.render('appBody', { main: 'appMessageConfirm' })
   },
 })
@@ -214,6 +223,7 @@ FlowRouter.route('/tools/notarise/start', {
   name: 'App.notariseStart',
   action() {
     if (Session.get('walletStatus').unlocked === false) { return FlowRouter.go('/open') }
+    if (ledgerCannotSignMessages()) { return FlowRouter.go('/tools') }
     BlazeLayout.render('appBody', { main: 'appNotariseStart' })
   },
 })
@@ -221,6 +231,7 @@ FlowRouter.route('/tools/notarise/confirm', {
   name: 'App.notariseConfirm',
   action() {
     if (Session.get('walletStatus').unlocked === false) { return FlowRouter.go('/open') }
+    if (ledgerCannotSignMessages()) { return FlowRouter.go('/tools') }
     BlazeLayout.render('appBody', { main: 'appNotariseConfirm' })
   },
 })
